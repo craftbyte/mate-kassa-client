@@ -37,13 +37,17 @@ till_desfire_file: 1             # file number, 0 to 31
 till_desfire_key: "{{ lookup('ansible.builtin.file', till_credentials_dir + '/desfire.key', errors='ignore') | default('', true) | trim }}"
 # Where the master key of a card that is being written comes from, tried in
 # this order: `zeros` (a card as delivered), `emk` (a 3K3DES key diversified by
-# the UID from each site master key below), or package.module:function (see
+# the UID from each site master key below), `aes` (each static AES-128 key in
+# credentials/aes_cmks, unchanged), or package.module:function (see
 # src/till/desfire/cmk.py).
-till_desfire_cmk_providers: [emk, zeros]
+till_desfire_cmk_providers: [aes, emk, zeros]
 # Site master keys of the `emk` provider: credentials/emk_master_keys, one key
 # of 48 hex digits per line, tried in that order. Lines starting with # are
 # comments.
 till_desfire_emk_master_keys: "{{ lookup('ansible.builtin.file', till_credentials_dir + '/emk_master_keys', errors='ignore') | default('', true) | split('\n') | map('trim') | reject('match', '^(#.*)?$') | list }}"
+# Static AES-128 master keys of the `aes` provider: credentials/aes_cmks, one
+# key of 32 hex digits per line, tried in that order. # lines are comments.
+till_desfire_aes_cmks: "{{ lookup('ansible.builtin.file', till_credentials_dir + '/aes_cmks', errors='ignore') | default('', true) | split('\n') | map('trim') | reject('match', '^(#.*)?$') | list }}"
 
 # Empty: the first directory under /sys/class/backlight, if there is one.
 till_backlight: ""

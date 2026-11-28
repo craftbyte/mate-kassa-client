@@ -82,8 +82,8 @@ def cmac_subkeys(key: bytes) -> tuple[bytes, bytes]:
     return k1, _double(k1)
 
 
-def cmac(key: bytes, message: bytes) -> bytes:
-    """AES-CMAC, all 16 bytes."""
+def cmac(key: bytes, message: bytes, iv: bytes = ZERO_IV) -> bytes:
+    """AES-CMAC, all 16 bytes. EV1 secure messaging chains it with a non-zero `iv` (7.3.9.1)."""
     k1, k2 = cmac_subkeys(key)
     if message and len(message) % BLOCK == 0:
         head, last = message[:-BLOCK], xor(message[-BLOCK:], k1)
@@ -91,7 +91,7 @@ def cmac(key: bytes, message: bytes) -> bytes:
         cut = len(message) - len(message) % BLOCK
         tail = message[cut:] + b"\x80"
         head, last = message[:cut], xor(tail + bytes(BLOCK - len(tail)), k2)
-    return aes_cbc_encrypt(key, ZERO_IV, head + last)[-BLOCK:]
+    return aes_cbc_encrypt(key, iv, head + last)[-BLOCK:]
 
 
 def truncate_mac(mac: bytes) -> bytes:

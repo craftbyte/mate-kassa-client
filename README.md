@@ -126,8 +126,9 @@ the debug panel and does the till create a missing pepper file itself.
 | `aid` | The application id on the card: 6 hex digits, written as a number. `F54230` goes to the card as `30 42 F5` | none; required |
 | `file` | The file number, 0 to 31 | none; required |
 | `key` | The AES-128 key every card's keys are derived from, 32 hex digits. The same on every till | none; required |
-| `cmk_providers` | Where the master key of a card that is being written comes from, tried in order: `zeros`, `emk` or `package.module:function` | `["zeros"]` |
+| `cmk_providers` | Where the master key of a card that is being written comes from, tried in order: `zeros`, `emk`, `aes` or `package.module:function` | `["zeros"]` |
 | `emk_master_keys` | Site master keys of the `emk` provider: 3K3DES keys of 48 hex digits | `[]` |
+| `aes_cmks` | Static AES-128 master keys of the `aes` provider: 32 hex digits each | `[]` |
 
 `[pin]`:
 
@@ -161,8 +162,8 @@ rarely a reason to change them:
 
 ## Member cards
 
-With `[card] backend = "pcsc"` the till reads and writes MIFARE DESFire EV3
-cards itself, on any PC/SC reader. A card holds a random card id, and the till
+With `[card] backend = "pcsc"` the till reads and writes MIFARE DESFire EV3,
+EV2 and EV1 cards itself, on any PC/SC reader. A card holds a random card id, and the till
 proves the card's key before it believes it. A `card_added` event ties that id
 to an account, so a tap opens the account **without the PIN**. A card is
 written from the account's Manage screen ("Write card"): the member names the
@@ -197,7 +198,9 @@ key n = AN10922-AES128(key, UID || AID || n)
 go to the card (`30 42 F5` for `aid = "F54230"`), and `n` one byte: 0, 1 or 2.
 
 - **Reading**: GetVersion, SelectApplication, AuthenticateEV2First with key 1,
-  ReadData. Any other card shows "This card is not known here".
+  ReadData. On a DESFire EV1, which GetVersion reports with hardware version
+  1, the till uses AuthenticateAES and EV1 secure messaging instead, for
+  reading and for writing; the card ends up the same. Any other card shows "This card is not known here".
 - **Writing** a new card: authenticate at card level with the card master key
   (CMK), CreateApplication, CreateStdDataFile, ChangeKey for keys 1, 2 and 0,
   then WriteData with key 2 and a read back with key 1. A card that already has
@@ -210,7 +213,9 @@ go to the card (`30 42 F5` for `aid = "F54230"`), and `n` one byte: 0, 1 or 2.
   a card as delivered. So is `emk`: for each key in `emk_master_keys` it
   answers with that key diversified by the UID into a 3K3DES key
   (`diversify_emk_master_key` in `src/till/desfire/crypto.py`), so a site with
-  an old and a new master key lists both. Your own is `package.module:function`, importable in the
+  an old and a new master key lists both. So is `aes`: each key in `aes_cmks`
+  is a static AES-128 master key, tried as it is and not diversified, for cards
+  whose master key is the same on every card. Your own is `package.module:function`, importable in the
   till's environment; `src/till/desfire/cmk.py` shows the shape. A 16-byte
   key is tried as AES and, on a card whose master key is not AES (a card as
   delivered has a 2TDEA key), as 2TDEA. A 24-byte key is a 3TDEA (3K3DES) key.
@@ -399,7 +404,9 @@ What it sets up:
   playbook makes a new one. Like the pepper it is the same on every till and
   must be kept: cards written with it are unreadable without it. For the `emk`
   CMK provider, add `emk` to `till_desfire_cmk_providers` and put the site
-  master keys into `credentials/emk_master_keys`, one per line.
+  master keys into `credentials/emk_master_keys`, one per line; for the `aes`
+  provider, add `aes` and put the static AES-128 keys into
+  `credentials/aes_cmks`, one per line.
 - **Kiosk**: `till-kiosk.service` runs Chromium under cage on the first
   console as user `kiosk`, and takes the place of the login prompt there. It
   opens the page as `/?kiosk`, which hides the mouse pointer.

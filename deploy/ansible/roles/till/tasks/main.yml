@@ -52,6 +52,17 @@
   no_log: true
   when: till_card_backend == 'pcsc' and 'emk' in till_desfire_cmk_providers
 
+- name: Stop when the aes CMK provider has no usable keys
+  ansible.builtin.assert:
+    that:
+      - till_desfire_aes_cmks | length > 0
+      - till_desfire_aes_cmks | reject('match', '^[0-9A-Fa-f]{32}$') | list | length == 0
+    fail_msg: >-
+      cmk provider aes: put the static AES-128 keys into credentials/aes_cmks,
+      one key of 32 hex digits per line.
+  no_log: true
+  when: till_card_backend == 'pcsc' and 'aes' in till_desfire_cmk_providers
+
 # pyscard is built on the till: swig and the PC/SC headers. pcscd and libccid
 # are what talks to the reader.
 - name: Install PC/SC for the card reader

@@ -43,6 +43,13 @@ class _Ev2:
     counter: int = 0
 
 
+@dataclass
+class _Ev1:
+    key_no: int
+    key: bytes
+    iv: bytes = bytes(16)
+
+
 class SimCard:
     def __init__(
         self,
@@ -50,7 +57,10 @@ class SimCard:
         master_key: bytes = bytes(16),
         master_key_type: str = "2tdea",  # as delivered; "aes" or "3tdea" after a key change
         free_create: bool = True,  # PICCKeySettings bit 2
+        generation: str = "ev3",  # "ev1": no AuthenticateEV2First, hardware version 1
     ) -> None:
+        self.generation = generation
+        self._ev1: _Ev1 | None = None
         self.uid = uid
         self.master_key = master_key
         self.master_key_type = master_key_type
@@ -82,7 +92,7 @@ class SimCard:
             status, answer = self._dispatch(command, data)
         except _Status as error:
             status, answer = error.status, b""
-            self._ev2 = self._legacy_key = self._pending = None  # any error ends the authentication
+            self._ev2 = self._ev1 = self._legacy_key = self._pending = None  # any error ends the authentication
         return answer + bytes([0x91, status])
 
     def _dispatch(self, command: int, data: bytes) -> tuple[int, bytes]:
@@ -94,8 +104,10 @@ class SimCard:
         if pending is not None:
             raise _Status(COMMAND_ABORTED)
         handler = {
-            0x60: self._get_version, 0x5A: self._select, 0x71: self._auth_ev2, 0x1A: self._auth_iso,
-            0xCA: self._create_application, 0xCD: self._create_file, 0xC4: self._change_key,
+            0x60: self._get_version, 0x5A: self._select, 0x1A: self._auth_iso, 0xAA: self._auth_aes,
+            0x71: self._auth_ev2 if self.generation != "ev1" else None,
+            0x45: self._get_key_settings, 0xCA: self._create_application,
+            0xCD: self._create_file, 0xC4: self._change_key,
             0xBD: self._read, 0x3D: self._write,
         }.get(command)
         if handler is None:
@@ -105,13 +117,27 @@ class SimCard:
     def leave_field(self) -> None:
         """Without power the card forgets everything that is not stored."""
         self._selected = bytes(3)
-        self._ev2 = self._legacy_key = self._pending = None
+        self._ev2 = self._ev1 = self._legacy_key = self._pending = None
 
     # --- secure messaging, the card's side ----------------------------------------------
 
     def _open(self, command: int, data: bytes, header_len: int, full: bool = False) -> tuple[bytes, bytes]:
-        """Check and strip the protection of a command; returns (header, plain data)."""
-        ev2 = self._ev2
+        """Check and strip the protection of a command; returns (header, plain data).
+
+        Under EV1 secure messaging, encrypted data comes back as decrypted, with
+        its CRC32 and padding: `_ev1_data` checks and strips those.
+        """
+        ev2, ev1 = self._ev2, self._ev1
+        if ev1 is not None:
+            header, payload = data[:header_len], data[header_len:]
+            if full and payload:
+                if len(payload) % 16:
+                    raise _Status(LENGTH_ERROR)
+                plain = crypto.aes_cbc_decrypt(ev1.key, ev1.iv, payload)
+                ev1.iv = payload[-16:]
+                return header, plain
+            ev1.iv = crypto.cmac(ev1.key, bytes([command]) + data, ev1.iv)
+            return header, payload
         if ev2 is None:
             return data[:header_len], data[header_len:]
         if len(data) < header_len + 8:
@@ -135,7 +161,16 @@ class SimCard:
 
     def _close(self, answer: bytes = b"", full: bool = False) -> tuple[int, bytes]:
         """Protect an answer with the counter that `_open` already raised."""
-        ev2 = self._ev2
+        ev2, ev1 = self._ev2, self._ev1
+        if ev1 is not None:
+            if full and answer:
+                plain = answer + crypto.crc32(answer + bytes([OK]))
+                encrypted = crypto.aes_cbc_encrypt(ev1.key, ev1.iv, plain + bytes(-len(plain) % 16))
+                ev1.iv = encrypted[-16:]
+                return OK, encrypted
+            mac = crypto.cmac(ev1.key, answer + bytes([OK]), ev1.iv)
+            ev1.iv = mac
+            return OK, answer + mac[:8]
         if ev2 is None:
             return OK, answer
         counter = ev2.counter.to_bytes(2, "little")
@@ -145,21 +180,31 @@ class SimCard:
         mac = crypto.truncate_mac(crypto.cmac(ev2.mac_key, bytes([OK]) + counter + ev2.ti + answer))
         return OK, answer + mac
 
+    def _ev1_data(self, command: int, header: bytes, plain: bytes, length: int) -> bytes:
+        """The data of an EV1 full-mode command, after its CRC32 and zero padding were checked."""
+        data, rest = plain[:length], plain[length:]
+        if len(rest) < 4 or rest[:4] != crypto.crc32(bytes([command]) + header + data) or any(rest[4:]):
+            raise _Status(INTEGRITY_ERROR)
+        return data
+
     def _application(self) -> SimApplication:
         if self._selected == bytes(3):
             raise _Status(PERMISSION_DENIED)
         return self.applications[self._selected]
 
     def _authenticated_key(self) -> int | None:
+        if self._ev1 is not None:
+            return self._ev1.key_no
         return self._ev2.key_no if self._ev2 else self._legacy_key
 
     # --- commands ---------------------------------------------------------------------
 
     def _get_version(self, command: int, data: bytes) -> tuple[int, bytes]:
-        if self._ev2 is not None:
+        if self._ev2 is not None or self._ev1 is not None:
             raise _Status(INTEGRITY_ERROR)  # would need a MAC; the till asks before authenticating
-        hardware = bytes([0x04, 0x01, 0x01, 0x33, 0x00, 0x1A, 0x05])
-        software = bytes([0x04, 0x01, 0x01, 0x03, 0x00, 0x1A, 0x05])
+        major = (0x01, 0x01) if self.generation == "ev1" else (0x33, 0x03)
+        hardware = bytes([0x04, 0x01, 0x01, major[0], 0x00, 0x1A, 0x05])
+        software = bytes([0x04, 0x01, 0x01, major[1], 0x00, 0x1A, 0x05])
         production = self.uid + bytes.fromhex("AABBCCDDEE") + bytes([0x30, 0x24])
         self._pending = (lambda _d: self._version_frame(software, production),)
         return AF, hardware
@@ -174,7 +219,7 @@ class SimCard:
         if data != bytes(3) and data not in self.applications:
             raise _Status(APPLICATION_NOT_FOUND)
         self._selected = data
-        self._ev2 = self._legacy_key = None
+        self._ev2 = self._ev1 = self._legacy_key = None
         return OK, b""
 
     def _key(self, key_no: int) -> tuple[bytes, str]:
@@ -188,7 +233,7 @@ class SimCard:
         return keys[key_no], "aes"
 
     def _auth_ev2(self, command: int, data: bytes) -> tuple[int, bytes]:
-        self._ev2 = self._legacy_key = None
+        self._ev2 = self._ev1 = self._legacy_key = None
         if len(data) < 2 or len(data) != 2 + data[1]:
             raise _Status(LENGTH_ERROR)
         key, key_type = self._key(data[0])
@@ -219,8 +264,32 @@ class SimCard:
         answer = ti + rnd_a[1:] + rnd_a[:1] + bytes(12)
         return OK, crypto.aes_cbc_encrypt(key, crypto.ZERO_IV, answer)
 
+    def _auth_aes(self, command: int, data: bytes) -> tuple[int, bytes]:
+        self._ev2 = self._ev1 = self._legacy_key = None
+        if len(data) != 1:
+            raise _Status(LENGTH_ERROR)
+        key, key_type = self._key(data[0])
+        if key_type != "aes":
+            raise _Status(AUTHENTICATION_ERROR)
+        rnd_b = secrets.token_bytes(16)
+        encrypted = crypto.aes_cbc_encrypt(key, crypto.ZERO_IV, rnd_b)
+        self._pending = (self._auth_aes_part2, data[0], key, rnd_b, encrypted)
+        return AF, encrypted
+
+    def _auth_aes_part2(self, data: bytes, key_no: int, key: bytes, rnd_b: bytes, iv: bytes) -> tuple[int, bytes]:
+        if len(data) != 32:
+            raise _Status(LENGTH_ERROR)
+        plain = crypto.aes_cbc_decrypt(key, iv, data)
+        rnd_a = plain[:16]
+        if plain[16:] != rnd_b[1:] + rnd_b[:1]:
+            raise _Status(AUTHENTICATION_ERROR)
+        # 7.3.9.5, with X[15] the first byte of X: A[15..12] || B[15..12] || A[3..0] || B[3..0].
+        session_key = rnd_a[0:4] + rnd_b[0:4] + rnd_a[12:16] + rnd_b[12:16]
+        self._ev1 = _Ev1(key_no, session_key)
+        return OK, crypto.aes_cbc_encrypt(key, data[-16:], rnd_a[1:] + rnd_a[:1])
+
     def _auth_iso(self, command: int, data: bytes) -> tuple[int, bytes]:
-        self._ev2 = self._legacy_key = None
+        self._ev2 = self._ev1 = self._legacy_key = None
         if len(data) != 1:
             raise _Status(LENGTH_ERROR)
         key, key_type = self._key(data[0])
@@ -241,6 +310,14 @@ class SimCard:
             raise _Status(AUTHENTICATION_ERROR)
         self._legacy_key = key_no
         return OK, crypto.tdes_cbc_encrypt(key, data[-8:], rnd_a[1:] + rnd_a[:1])
+
+    def _get_key_settings(self, command: int, data: bytes) -> tuple[int, bytes]:
+        if self._selected != bytes(3):
+            app = self.applications[self._selected]
+            return self._close(bytes([app.key_settings, 0x80 | len(app.keys)]))
+        # PICCKeySettings: bit 2 set means CreateApplication needs no authentication.
+        settings = 0x0F if self.free_create else 0x0B
+        return self._close(bytes([settings, 0x01]))
 
     def _create_application(self, command: int, data: bytes) -> tuple[int, bytes]:
         header, _ = self._open(command, data, 5)
@@ -276,10 +353,11 @@ class SimCard:
         return self._close()
 
     def _change_key(self, command: int, data: bytes) -> tuple[int, bytes]:
-        ev2 = self._ev2
         application = self._application()
-        if ev2 is None:
+        authenticated = self._ev2.key_no if self._ev2 else self._ev1.key_no if self._ev1 else None
+        if authenticated is None:
             raise _Status(AUTHENTICATION_ERROR)
+        ev1 = self._ev1 is not None
         header, plain = self._open(command, data, 1, full=True)
         key_no = header[0]
         if key_no >= len(application.keys):
@@ -293,18 +371,26 @@ class SimCard:
             raise _Status(PERMISSION_DENIED)
         else:
             needed = key_no if change_key == 0xE else change_key
-        if ev2.key_no != needed:
+        if authenticated != needed:
             raise _Status(AUTHENTICATION_ERROR)
-        if key_no == ev2.key_no:
-            if len(plain) != 17:
+        same = key_no == authenticated
+        if ev1:  # 7.5.6.1, EV1: a CRC32 over the command, then one over the new key
+            if len(plain) != 32 or (same and any(plain[21:])):
+                raise _Status(INTEGRITY_ERROR)
+            body = self._ev1_data(command, header, plain[:21], 17)
+            crc_new_key = None if same else plain[21:25]
+            if not same and any(plain[25:]):
+                raise _Status(INTEGRITY_ERROR)
+        else:
+            if len(plain) != (17 if same else 21):
                 raise _Status(LENGTH_ERROR)
-            application.keys[key_no] = plain[:16]
-            self._ev2 = None
+            body, crc_new_key = plain[:17], None if same else plain[17:]
+        if same:
+            application.keys[key_no] = body[:16]
+            self._ev2 = self._ev1 = None
             return OK, b""
-        if len(plain) != 21:
-            raise _Status(LENGTH_ERROR)
-        new_key = crypto.xor(plain[:16], application.keys[key_no])
-        if plain[17:] != crypto.crc32(new_key):
+        new_key = crypto.xor(body[:16], application.keys[key_no])
+        if crc_new_key != crypto.crc32(new_key):
             raise _Status(INTEGRITY_ERROR)
         application.keys[key_no] = new_key
         return self._close()
@@ -330,9 +416,12 @@ class SimCard:
         return self._close(bytes(file.data[offset : offset + (length or len(file.data))]), full=True)
 
     def _write(self, command: int, data: bytes) -> tuple[int, bytes]:
+        ev1 = self._ev1 is not None
         header, payload = self._open(command, data, 7, full=True)
         file = self._file(header[0], (8, 4))
         offset, length = int.from_bytes(header[1:4], "little"), int.from_bytes(header[4:7], "little")
+        if ev1:
+            payload = self._ev1_data(command, header, payload, length)
         if length != len(payload):
             raise _Status(LENGTH_ERROR)
         if offset + length > len(file.data):

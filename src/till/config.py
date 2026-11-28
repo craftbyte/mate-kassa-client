@@ -39,6 +39,8 @@ class DesfireConfig:
     cmk_providers: list[str] = field(default_factory=lambda: ["zeros"])  # see till.desfire.cmk
     # Site master keys of the `emk` CMK provider: 3K3DES, 48 hex digits each.
     emk_master_keys: list[str] = field(default_factory=list, repr=False)
+    # Static AES-128 master keys of the `aes` CMK provider: 32 hex digits each.
+    aes_cmks: list[str] = field(default_factory=list, repr=False)
 
     @property
     def aid_bytes(self) -> bytes:
@@ -52,6 +54,10 @@ class DesfireConfig:
     @property
     def emk_master_key_bytes(self) -> list[bytes]:
         return [bytes.fromhex(key) for key in self.emk_master_keys]
+
+    @property
+    def aes_cmk_bytes(self) -> list[bytes]:
+        return [bytes.fromhex(key) for key in self.aes_cmks]
 
 
 @dataclass(frozen=True)
@@ -178,7 +184,12 @@ def _check_desfire(config: Config) -> None:
         keys = desfire.emk_master_keys
         if not isinstance(keys, list) or not all(_is_hex(key, 24) for key in keys):
             raise ValueError("emk_master_keys must be a list of keys of 48 hex digits")
-        cmk.load_providers(desfire.cmk_providers, desfire.emk_master_key_bytes)
+        cmks = desfire.aes_cmks
+        if not isinstance(cmks, list) or not all(_is_hex(key, 16) for key in cmks):
+            raise ValueError("aes_cmks must be a list of keys of 32 hex digits")
+        cmk.load_providers(
+            desfire.cmk_providers, desfire.emk_master_key_bytes, desfire.aes_cmk_bytes
+        )
     except (ValueError, TypeError) as exc:
         raise ConfigError(f"[desfire] {exc}") from None
 

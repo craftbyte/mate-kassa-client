@@ -1,4 +1,9 @@
-"""The DESFire EV3 commands the till needs, with EV2 secure messaging.
+"""The DESFire commands the till needs, with EV2 secure messaging, or EV1's on an EV1 card.
+
+An EV2 or EV3 card is authenticated with AuthenticateEV2First and spoken to
+under EV2 secure messaging (7.3.7). A DESFire EV1 knows neither, so there the
+till uses AuthenticateAES and EV1 secure messaging (7.3.9). GetVersion says
+which card it is.
 
 Native commands go out in the ISO/IEC 7816-4 wrapping (data sheet 7.10.2):
 `90 Cmd 00 00 Lc Data 00`, answered by `Data 91 Status`. That passes through
@@ -53,14 +58,28 @@ class _Session:
     ti: bytes
 
 
+@dataclass
+class _Ev1Session:
+    """What an AuthenticateAES leaves behind (7.3.9): one key, and an IV that every
+    MAC and every encryption carries on from the one before."""
+
+    key_no: int
+    key: bytes
+    iv: bytes = crypto.ZERO_IV
+
+
+EV2_HARDWARE_VERSION = 0x12  # HWMajorVersion of GetVersion: EV1 0x01, EV2 0x12, EV3 0x33
+
+
 class Desfire:
     """One card on the reader. Not thread safe; lives as long as the connection."""
 
     def __init__(self, transceive: Transceive, random_bytes: Callable[[int], bytes] = secrets.token_bytes) -> None:
         self._transceive = transceive
         self._random = random_bytes
-        self._session: _Session | None = None
+        self._session: _Session | _Ev1Session | None = None
         self._counter = 0  # CmdCtr of 7.3.7.2
+        self.ev1 = False  # an EV1 card, as GetVersion told; decides how `authenticate` works
 
     # --- transport ------------------------------------------------------------------
 
@@ -80,6 +99,8 @@ class Desfire:
         the authentication, on the card as well as here.
         """
         session = self._session
+        if isinstance(session, _Ev1Session):
+            return self._send_ev1(session, command, header, data, mode)
         if session is None or mode == PLAIN:
             status, answer = self._exchange(command, header + data)
             if session is not None:
@@ -114,6 +135,42 @@ class Desfire:
                 raise DesfireError("the card's answer does not decrypt") from None
         return body
 
+    def _send_ev1(self, session: _Ev1Session, command: int, header: bytes, data: bytes, mode: str) -> bytes:
+        """One command under EV1 secure messaging (7.3.9.6 to 7.3.9.8).
+
+        Command data in full mode is encrypted with its CRC32. Any other command
+        goes out as it is, and its MAC only moves the IV on. The answer carries
+        a MAC, or in full mode without command data is encrypted: that one is
+        returned as decrypted, CRC32 and padding included, for the caller to check.
+        """
+        if mode == FULL and data:
+            plain = data + crypto.crc32(bytes([command]) + header + data)
+            data = crypto.aes_cbc_encrypt(session.key, session.iv, plain + bytes(-len(plain) % crypto.BLOCK))
+            session.iv = data[-crypto.BLOCK :]
+            encrypted_answer = False
+        else:
+            session.iv = crypto.cmac(session.key, bytes([command]) + header + data, session.iv)
+            encrypted_answer = mode == FULL
+        status, answer = self._exchange(command, header + data)
+        self._check(status)
+        if encrypted_answer:
+            if not answer or len(answer) % crypto.BLOCK:
+                self._session = None
+                raise DesfireError("the card's answer does not decrypt")
+            plain = crypto.aes_cbc_decrypt(session.key, session.iv, answer)
+            session.iv = answer[-crypto.BLOCK :]
+            return plain
+        if len(answer) < 8:
+            self._session = None
+            raise DesfireError("the card's answer carries no MAC")
+        body, received = answer[:-8], answer[-8:]
+        mac = crypto.cmac(session.key, body + bytes([OPERATION_OK]), session.iv)
+        if not secrets.compare_digest(received, mac[:8]):
+            self._session = None
+            raise DesfireError("the card's answer has a wrong MAC")
+        session.iv = mac
+        return body
+
     def _check(self, status: int) -> None:
         if status != OPERATION_OK:
             self._session = None
@@ -124,11 +181,14 @@ class Desfire:
     def get_version_uid(self) -> bytes:
         """The UID from GetVersion (8.3.4). Must run before any authentication.
 
+        Also notes whether the card is an EV1, for `authenticate`.
+
         A card set up for random IDs answers with zeros here.
         """
-        status, _ = self._exchange(0x60)
-        if status != ADDITIONAL_FRAME:
+        status, hardware = self._exchange(0x60)
+        if status != ADDITIONAL_FRAME or len(hardware) < 4:
             raise DesfireError("GetVersion failed", status)
+        self.ev1 = hardware[3] < EV2_HARDWARE_VERSION
         status, _ = self._exchange(ADDITIONAL_FRAME)
         if status != ADDITIONAL_FRAME:
             raise DesfireError("GetVersion failed", status)
@@ -163,9 +223,39 @@ class Desfire:
 
     # --- authentication ---------------------------------------------------------------
 
-    def authenticate_ev2_first(self, key_no: int, key: bytes) -> bool:
-        """AuthenticateEV2First with an AES key (7.3.7.5). False: the card refused the key."""
-        return self._authenticate_ev2(key_no, key) == "ok"
+    def authenticate(self, key_no: int, key: bytes) -> bool:
+        """Authenticate with an AES key the way this card can. False: the card refused the key.
+
+        AuthenticateEV2First on an EV2 or EV3, AuthenticateAES on an EV1.
+        """
+        return self._authenticate_aes_key(key_no, key) == "ok"
+
+    def _authenticate_aes_key(self, key_no: int, key: bytes) -> str:
+        return self._authenticate_ev1(key_no, key) if self.ev1 else self._authenticate_ev2(key_no, key)
+
+    def _authenticate_ev1(self, key_no: int, key: bytes) -> str:
+        """AuthenticateAES (7.3.9.4): `ok`, `wrong_key`, or `not_aes`."""
+        self._session = None
+        status, answer = self._exchange(0xAA, bytes([key_no]))
+        if status == AUTHENTICATION_ERROR:
+            return "not_aes"
+        if status != ADDITIONAL_FRAME or len(answer) != 16:
+            raise DesfireError("AuthenticateAES failed", status)
+        rnd_b = crypto.aes_cbc_decrypt(key, crypto.ZERO_IV, answer)
+        rnd_a = self._random(16)
+        # Within the authentication the IV carries on from the last ciphertext block.
+        reply = crypto.aes_cbc_encrypt(key, answer, rnd_a + crypto.rotate_left(rnd_b))
+        status, answer = self._exchange(ADDITIONAL_FRAME, reply)
+        if status == AUTHENTICATION_ERROR:
+            return "wrong_key"
+        if status != OPERATION_OK or len(answer) != 16:
+            raise DesfireError("AuthenticateAES failed", status)
+        rnd_a_back = crypto.aes_cbc_decrypt(key, reply[-16:], answer)
+        if not secrets.compare_digest(rnd_a_back, crypto.rotate_left(rnd_a)):
+            raise DesfireError("the card did not prove that it knows the key")
+        # 7.3.9.5: RndA[15..12] || RndB[15..12] || RndA[3..0] || RndB[3..0]; the IV starts at zero.
+        self._session = _Ev1Session(key_no, rnd_a[:4] + rnd_b[:4] + rnd_a[12:] + rnd_b[12:])
+        return "ok"
 
     def _authenticate_ev2(self, key_no: int, key: bytes) -> str:
         """`ok`, `wrong_key`, or `not_aes` when the key on the card is not an AES key."""
@@ -230,17 +320,30 @@ class Desfire:
     def authenticate_card_master_key(self, key: bytes) -> bool:
         """Authenticate at card level with key 0.
 
-        24 bytes are a 3TDEA (3K3DES) key. 16 bytes are tried as an AES key and,
-        when the card's key is not AES, as a 2TDEA key.
+        24 bytes are a 3TDEA (3K3DES) key. 16 bytes are tried as an AES key (the
+        way this card authenticates one) and, when the card's key is not AES,
+        as a 2TDEA key.
         """
         if len(key) == 24:
             return self.authenticate_iso(0, key)
-        outcome = self._authenticate_ev2(0, key)
+        outcome = self._authenticate_aes_key(0, key)
         if outcome == "not_aes":
             return self.authenticate_iso(0, key)
         return outcome == "ok"
 
     # --- setting a card up --------------------------------------------------------------
+
+    def picc_allows_free_create(self) -> bool:
+        """Whether CreateApplication needs no authentication (PICCKeySettings bit 2; 8.4.6).
+
+        GetKeySettings at card level. False when the card asks for authentication
+        to read it, or to create: then the card master key is needed after all.
+        """
+        try:
+            status, data = self._exchange(0x45)  # GetKeySettings; plain at PICC level
+        except NotDesfire:
+            return False
+        return status == OPERATION_OK and len(data) >= 1 and bool(data[0] & 0x04)
 
     def create_application(self, aid: bytes, key_settings: int, aes_keys: int) -> None:
         """CreateApplication with AES keys (8.5.1). Needs the card level selected."""
@@ -264,13 +367,16 @@ class Desfire:
         return True
 
     def change_key(self, key_no: int, old_key: bytes, new_key: bytes) -> None:
-        """ChangeKey under EV2 secure messaging (7.5.6.1).
+        """ChangeKey under EV2 or EV1 secure messaging (7.5.6.1).
 
         Changing the key of the active authentication ends that authentication.
         """
         session = self._session
         if session is None:
             raise DesfireError("ChangeKey needs an authentication")
+        if isinstance(session, _Ev1Session):
+            self._change_key_ev1(session, key_no, old_key, new_key)
+            return
         if key_no == session.key_no:
             plain = new_key + bytes([KEY_VERSION])
         else:
@@ -293,6 +399,27 @@ class Desfire:
             self._session = None
             raise DesfireError("the card's answer has a wrong MAC")
 
+    def _change_key_ev1(self, session: _Ev1Session, key_no: int, old_key: bytes, new_key: bytes) -> None:
+        header = bytes([0xC4, key_no])
+        if key_no == session.key_no:
+            plain = new_key + bytes([KEY_VERSION])
+            plain += crypto.crc32(header + plain)
+        else:
+            plain = crypto.xor(new_key, old_key) + bytes([KEY_VERSION])
+            plain += crypto.crc32(header + plain) + crypto.crc32(new_key)
+        cryptogram = crypto.aes_cbc_encrypt(session.key, session.iv, plain + bytes(-len(plain) % crypto.BLOCK))
+        session.iv = cryptogram[-crypto.BLOCK :]
+        status, answer = self._exchange(0xC4, bytes([key_no]) + cryptogram)
+        self._check(status)
+        if key_no == session.key_no:
+            self._session = None
+            return
+        mac = crypto.cmac(session.key, bytes([OPERATION_OK]), session.iv)
+        if not secrets.compare_digest(answer, mac[:8]):
+            self._session = None
+            raise DesfireError("the card's answer has a wrong MAC")
+        session.iv = mac
+
     # --- data ---------------------------------------------------------------------------
 
     def read_data(self, file_no: int, length: int) -> bytes:
@@ -300,7 +427,14 @@ class Desfire:
         if self._session is None:
             raise DesfireError("ReadData needs an authentication")
         header = bytes([file_no]) + bytes(3) + length.to_bytes(3, "little")
+        ev1 = isinstance(self._session, _Ev1Session)
         data = self._send(0xBD, header, mode=FULL)
+        if ev1:  # decrypted as it came: data, CRC32 over data and status, zero padding
+            data, rest = data[:length], data[length:]
+            good = rest[:4] == crypto.crc32(data + bytes([OPERATION_OK])) and not any(rest[4:])
+            if len(rest) < 4 or not good:
+                self._session = None
+                raise DesfireError("the card's answer does not decrypt")
         if len(data) != length:
             raise DesfireError("the card sent a different number of bytes")
         return data

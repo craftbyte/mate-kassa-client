@@ -493,7 +493,14 @@ def test_the_desfire_table_is_read_and_checked(tmp_path):
         good + 'cmk_providers = ["emk"]\n': "emk_master_keys",
         good + 'cmk_providers = ["emk"]\nemk_master_keys = ["0011"]\n': "emk_master_keys",
         good + 'emk_master_keys = "' + "ab" * 24 + '"\n': "emk_master_keys",
+        good + 'cmk_providers = ["aes"]\n': "aes_cmks",
+        good + 'cmk_providers = ["aes"]\naes_cmks = ["' + "ab" * 24 + '"]\n': "aes_cmks",
+        good + 'aes_cmks = ["0011"]\n': "aes_cmks",
     }
+    static = good + 'cmk_providers = ["aes", "zeros"]\naes_cmks = ["' + "ab" * 16 + '", "' + "cd" * 16 + '"]\n'
+    config = load_config(write_config(tmp_path, static))
+    assert config.desfire.aes_cmk_bytes == [bytes([0xAB] * 16), bytes([0xCD] * 16)]
+    assert "abab" not in repr(config.desfire)
     emk = good + 'cmk_providers = ["emk", "zeros"]\nemk_master_keys = ["' + "ab" * 24 + '", "' + "cd" * 24 + '"]\n'
     config = load_config(write_config(tmp_path, emk))
     assert config.desfire.emk_master_key_bytes == [bytes([0xAB] * 24), bytes([0xCD] * 24)]

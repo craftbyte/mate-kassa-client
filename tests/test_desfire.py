@@ -207,7 +207,7 @@ def test_the_card_checks_the_tills_mac():
     write_card(Desfire(sim.transceive), SETTINGS, ANA)
     card = Desfire(sim.transceive)
     card.select_application(AID)
-    assert card.authenticate_ev2_first(1, SETTINGS.card_key(sim.uid, 1))
+    assert card.authenticate(1, SETTINGS.card_key(sim.uid, 1))
     card._counter += 1  # a command the card never saw
     with pytest.raises(DesfireError) as refused:
         card.read_data(1, 16)
@@ -297,3 +297,118 @@ def test_the_emk_provider_needs_its_master_keys():
     for keys in ([], [bytes(16)]):
         with pytest.raises(ValueError, match="emk_master_keys"):
             cmk.load_providers(["emk"], keys)
+
+
+def test_the_aes_provider_offers_its_static_keys_unchanged_and_one_of_them_opens_the_card():
+    old, new = bytes([1] * 16), bytes([2] * 16)
+    (provider,) = cmk.load_providers(["aes"], aes_cmks=[old, new])
+    assert provider(bytes(7)) == [old, new]  # as they are, not diversified
+    assert provider(bytes.fromhex("04AABBCCDDEEFF")) == [old, new]  # the UID makes no difference
+    sim = SimCard(master_key=new, master_key_type="aes", free_create=False)
+    settings = TagSettings(aid=AID, file_no=1, key=KEY, cmk_providers=(provider, cmk.zeros))
+    write_card(Desfire(sim.transceive), settings, ANA)
+    assert read_card(Desfire(sim.transceive), settings) == ANA
+
+
+def test_the_aes_provider_needs_its_keys_and_they_must_be_aes_128():
+    for keys in ([], [bytes(24)]):
+        with pytest.raises(ValueError, match="aes_cmks"):
+            cmk.load_providers(["aes"], aes_cmks=keys)
+
+
+# --- DESFire EV1: AuthenticateAES and EV1 secure messaging ---------------------------------
+
+
+@pytest.mark.parametrize("master_key_type", ["2tdea", "aes", "3tdea"])
+def test_an_ev1_card_is_written_and_read_with_authenticate_aes(master_key_type):
+    master = bytes(range(1, 25)) if master_key_type == "3tdea" else bytes(16)
+    sim = SimCard(generation="ev1", master_key=master, master_key_type=master_key_type, free_create=False)
+    settings = TagSettings(aid=AID, file_no=1, key=KEY, cmk_providers=(lambda uid: master,))
+    assert write_card(Desfire(sim.transceive), settings, ANA) is None
+    assert 0x71 not in sim.commands and 0xAA in sim.commands
+    application = sim.applications[AID]
+    assert application.keys == [settings.card_key(sim.uid, n) for n in range(3)]
+    assert bytes(application.files[1].data) == uuid.UUID(ANA).bytes
+    sim.leave_field()
+    sim.commands.clear()
+    assert read_card(Desfire(sim.transceive), settings) == ANA
+    assert sim.commands == [0x5A, 0x60, 0xAF, 0xAF, 0x5A, 0xAA, 0xAF, 0xBD]
+    assert write_card(Desfire(sim.transceive), settings, BOR) == ANA
+    assert read_card(Desfire(sim.transceive), settings) == BOR
+
+
+def test_an_ev3_card_is_still_spoken_to_with_ev2_authentication():
+    sim = SimCard()
+    write_card(Desfire(sim.transceive), SETTINGS, ANA)
+    assert 0xAA not in sim.commands and 0x71 in sim.commands
+
+
+@pytest.mark.parametrize("commands_before_removal", range(0, 40))
+def test_an_ev1_card_pulled_away_at_any_point_is_finished_by_the_next_try(commands_before_removal):
+    sim = SimCard(generation="ev1")
+    sim.fail_after = commands_before_removal
+    try:
+        write_card(Desfire(sim.transceive), SETTINGS, ANA)
+    except OSError:
+        pass
+    sim.fail_after = None
+    write_card(Desfire(sim.transceive), SETTINGS, ANA)
+    assert read_card(Desfire(sim.transceive), SETTINGS) == ANA
+
+
+def test_an_ev1_card_with_another_key_and_a_tampered_answer_are_refused():
+    sim = SimCard(generation="ev1")
+    write_card(Desfire(sim.transceive), SETTINGS, ANA)
+    other = TagSettings(aid=AID, file_no=1, key=bytes(16))
+    for action in (lambda: read_card(Desfire(sim.transceive), other), lambda: write_card(Desfire(sim.transceive), other, BOR)):
+        with pytest.raises(TagError) as refused:
+            action()
+        assert refused.value.code == "card_foreign"
+
+    def tamper(apdu):
+        answer = sim.transceive(apdu)
+        return bytes([answer[0] ^ 1]) + answer[1:] if apdu[1] == 0xBD else answer
+
+    with pytest.raises(TagError):
+        read_card(Desfire(tamper), SETTINGS)
+    assert read_card(Desfire(sim.transceive), SETTINGS) == ANA
+
+
+def test_the_ev1_card_checks_what_the_till_sends():
+    """A wrong IV chain on the till's side makes the card's CRC check fail."""
+    sim = SimCard(generation="ev1")
+    write_card(Desfire(sim.transceive), SETTINGS, ANA)
+    card = Desfire(sim.transceive)
+    card.start()
+    card.get_version_uid()
+    card.select_application(AID)
+    assert card.authenticate(2, SETTINGS.card_key(sim.uid, 2))
+    card._session.iv = bytes([1] * 16)
+    with pytest.raises(DesfireError) as refused:
+        card.write_data(1, bytes(16))
+    assert refused.value.status == 0x1E
+
+
+def test_a_free_create_card_is_encoded_without_authenticating_the_master_key():
+    """PICCKeySettings allow free create: CreateApplication goes out with no prior auth (8.4.6)."""
+    sim = SimCard(master_key=bytes([9] * 16), master_key_type="aes", free_create=True)
+    # No CMK provider knows this card's master key, yet the app can still be made.
+    settings = TagSettings(aid=AID, file_no=1, key=KEY, cmk_providers=(cmk.zeros,))
+    write_card(Desfire(sim.transceive), settings, ANA)
+    assert read_card(Desfire(sim.transceive), settings) == ANA
+    create = sim.commands.index(0xCA)
+    assert not ({0xAA, 0x1A, 0x71} & set(sim.commands[:create]))  # GetKeySettings, then create
+
+
+def test_a_lock_create_card_still_needs_the_master_key():
+    sim = SimCard(master_key=bytes([9] * 16), master_key_type="aes", free_create=False)
+    with pytest.raises(TagError) as refused:
+        write_card(Desfire(sim.transceive), TagSettings(aid=AID, file_no=1, key=KEY, cmk_providers=(cmk.zeros,)), ANA)
+    assert refused.value.code == "card_foreign"
+
+
+def test_a_free_create_ev1_card_with_an_aes_master_key_still_needs_no_cmk():
+    sim = SimCard(generation="ev1", master_key=bytes([7] * 16), master_key_type="aes", free_create=True)
+    settings = TagSettings(aid=AID, file_no=1, key=KEY, cmk_providers=(cmk.zeros,))
+    write_card(Desfire(sim.transceive), settings, ANA)
+    assert read_card(Desfire(sim.transceive), settings) == ANA

@@ -33,8 +33,9 @@ terminator = "enter"
 # aid           = "F54230"              # 6 hex digits, written as a number
 # file          = 1                     # 0 to 31
 # key           = "00112233445566778899aabbccddeeff"   # AES-128, the same on every till
-# cmk_providers = ["zeros"]            # zeros | emk | package.module:function
+# cmk_providers = ["zeros"]            # zeros | emk | aes | package.module:function
 # emk_master_keys = []                  # for emk: 3K3DES site master keys, 48 hex digits each
+# aes_cmks = []                         # for aes: static AES-128 master keys, 32 hex digits each
 
 [pin]
 argon2_memory_kib  = 65536

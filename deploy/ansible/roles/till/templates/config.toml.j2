@@ -29,6 +29,9 @@ cmk_providers = {{ till_desfire_cmk_providers | to_json }}
 {% if 'emk' in till_desfire_cmk_providers %}
 emk_master_keys = {{ till_desfire_emk_master_keys | to_json }}
 {% endif %}
+{% if 'aes' in till_desfire_cmk_providers %}
+aes_cmks = {{ till_desfire_aes_cmks | to_json }}
+{% endif %}
 
 {% endif %}
 [pin]

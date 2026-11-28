@@ -10,6 +10,8 @@ tries the configured providers one after another until the card accepts a key.
     zeros    the key of a card as delivered
     emk      a 3K3DES key diversified from each of `[desfire] emk_master_keys`
              by the UID (`crypto.diversify_emk_master_key`), one per master key
+    aes      each of `[desfire] aes_cmks` as it is: a static AES-128 master key,
+             the same on every card, not diversified
     package.module:function    one of your own
 
 The length of the answer says what kind of key it is:
@@ -50,9 +52,29 @@ def emk(master_keys: Sequence[bytes]) -> CmkProvider:
     return provider
 
 
-def load_providers(names: Sequence[str], emk_master_keys: Sequence[bytes] = ()) -> list[CmkProvider]:
+def aes(cmks: Sequence[bytes]) -> CmkProvider:
+    """A provider that answers with each static AES-128 master key, in order, unchanged."""
+    cmks = [bytes(key) for key in cmks]
+    if not cmks or any(len(key) != 16 for key in cmks):
+        raise ValueError("the aes CMK provider needs aes_cmks: keys of 32 hex digits")
+
+    def provider(uid: bytes) -> list[bytes]:
+        return list(cmks)
+
+    return provider
+
+
+_PARAMETRISED = {"emk", "aes"}
+
+
+def load_providers(
+    names: Sequence[str],
+    emk_master_keys: Sequence[bytes] = (),
+    aes_cmks: Sequence[bytes] = (),
+) -> list[CmkProvider]:
     """The providers for the configured names, in that order. ValueError for a bad name."""
-    return [emk(emk_master_keys) if name == "emk" else _load(name) for name in names]
+    built = {"emk": lambda: emk(emk_master_keys), "aes": lambda: aes(aes_cmks)}
+    return [built[name]() if name in _PARAMETRISED else _load(name) for name in names]
 
 
 def _load(name: str) -> CmkProvider:
@@ -60,7 +82,9 @@ def _load(name: str) -> CmkProvider:
         return PROVIDERS[name]
     module_name, colon, function_name = name.partition(":")
     if not colon:
-        raise ValueError(f"unknown CMK provider {name}: not one of {', '.join([*PROVIDERS, 'emk'])}")
+        raise ValueError(
+            f"unknown CMK provider {name}: not one of {', '.join([*PROVIDERS, *_PARAMETRISED])}"
+        )
     try:
         provider = getattr(importlib.import_module(module_name), function_name)
     except (ImportError, AttributeError) as error:

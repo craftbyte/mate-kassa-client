@@ -15,8 +15,9 @@ card has its own:
 with the 7-byte UID from GetVersion, the 3 AID bytes in the order they go to
 the card (least significant first) and n as one byte.
 
-Reading proves the card with key 1 (AuthenticateEV2First) before it reads, so a
-card that answers is a card this installation wrote.
+Reading proves the card with key 1 before it reads (AuthenticateEV2First, or
+AuthenticateAES on a DESFire EV1), so a card that answers is a card this
+installation wrote.
 
 The card id is a random UUID made for each write. Which account it opens is not
 on the card: that is a `card_added` event in the ledger (spec 2.3), and a
@@ -75,7 +76,7 @@ def read_card(card: Desfire, settings: TagSettings) -> str:
         uid = _uid(card)
         if not card.select_application(settings.aid):
             raise TagError("card_foreign", "the card has no application of this till")
-        if not card.authenticate_ev2_first(KEY_READ, settings.card_key(uid, KEY_READ)):
+        if not card.authenticate(KEY_READ, settings.card_key(uid, KEY_READ)):
             raise TagError("card_foreign", "the card refused the read key")
         data = card.read_data(settings.file_no, FILE_SIZE)
     except DesfireError as error:
@@ -100,14 +101,14 @@ def write_card(card: Desfire, settings: TagSettings, card_id: str) -> str | None
 
         # Key 0 is ours on a finished card and still the default on a half-made one.
         master = keys[KEY_MASTER]
-        if not card.authenticate_ev2_first(KEY_MASTER, master):
+        if not card.authenticate(KEY_MASTER, master):
             master = DEFAULT_KEY
-            if not card.authenticate_ev2_first(KEY_MASTER, master):
+            if not card.authenticate(KEY_MASTER, master):
                 raise TagError("card_foreign", "the application on the card has other keys")
         card.create_std_data_file(settings.file_no, FILE_ACCESS_RIGHTS, FILE_SIZE)
 
         for key_no in (KEY_READ, KEY_WRITE):
-            if card.authenticate_ev2_first(key_no, keys[key_no]):
+            if card.authenticate(key_no, keys[key_no]):
                 continue  # already ours
             _authenticate(card, KEY_MASTER, master)
             card.change_key(key_no, DEFAULT_KEY, keys[key_no])
@@ -128,17 +129,21 @@ def write_card(card: Desfire, settings: TagSettings, card_id: str) -> str | None
 
 
 def _create_application(card: Desfire, settings: TagSettings, uid: bytes) -> None:
-    for key in cmk.candidate_keys(settings.cmk_providers, uid):
-        card.start()  # also ends an attempt that stopped at the wrong key type
-        if card.authenticate_card_master_key(key):
-            break
-    else:
-        raise TagError("card_foreign", "no CMK provider has the master key of this card")
+    # A card that lets anyone create an application needs no card master key:
+    # make the application straight away, whatever (if anything) the CMK is.
+    card.start()
+    if not card.picc_allows_free_create():
+        for key in cmk.candidate_keys(settings.cmk_providers, uid):
+            card.start()  # also ends an attempt that stopped at the wrong key type
+            if card.authenticate_card_master_key(key):
+                break
+        else:
+            raise TagError("card_foreign", "no CMK provider has the master key of this card")
     card.create_application(settings.aid, APP_KEY_SETTINGS, NUMBER_OF_KEYS)
     if not card.select_application(settings.aid):
         raise TagError("card_failed", "the new application is not there")
 
 
 def _authenticate(card: Desfire, key_no: int, key: bytes) -> None:
-    if not card.authenticate_ev2_first(key_no, key):
+    if not card.authenticate(key_no, key):
         raise TagError("card_failed", f"the card refused key {key_no}")

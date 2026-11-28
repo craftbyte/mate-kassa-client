@@ -64,7 +64,11 @@ def _build_pcsc(config: Config) -> Reader:
         aid=desfire.aid_bytes,
         file_no=desfire.file,
         key=desfire.key_bytes,
-        cmk_providers=tuple(cmk.load_providers(desfire.cmk_providers, desfire.emk_master_key_bytes)),
+        cmk_providers=tuple(
+            cmk.load_providers(
+                desfire.cmk_providers, desfire.emk_master_key_bytes, desfire.aes_cmk_bytes
+            )
+        ),
     )
     try:
         return pcsc_backend.PcscTagReader(pcsc_backend.open_port(config.card.device), settings)

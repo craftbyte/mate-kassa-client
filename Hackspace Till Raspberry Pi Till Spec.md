@@ -313,13 +313,14 @@ A third card backend, `pcsc`, lets the till talk to MIFARE DESFire EV3 cards its
 - Key 0 is the application master key and is also needed to create the file and change its settings. Key 1 reads the file. Key 2 reads and writes it. The file's access rights are read `1`, write `F`, read-write `2`, change `0`.
 - Every card has its own keys: `key n = AN10922-AES128(KEY, UID || AID || n)`, with the UID from GetVersion, the AID bytes in the order they go to the card, and `n` as one byte.
 - Reading: GetVersion, SelectApplication, AuthenticateEV2First with key 1, ReadData. The till believes a card only after that authentication.
+- A DESFire EV1 (hardware major version below `0x12` in GetVersion) has no AuthenticateEV2First. There the till authenticates with AuthenticateAES and uses EV1 secure messaging, for reading and writing alike. Keys, file and content are the same as on an EV3.
 - A card that authenticates, and whose id is added and not removed, opens its account without the PIN: the backend sends the UI a `username` message with a one-time ticket, valid 10 seconds, which `POST /api/auth` takes in place of the PIN. The card also opens an account that wrong PINs have locked.
 - Any other card gives the message "This card is not known here": a card of another system, a removed card, and a card whose `card_added` this till has not pulled yet. The cart is kept.
 - A card is handled once per placement. Nothing happens again until it has left the reader.
 - Manage has "Write card". It asks for a name for the card (1 to 40 characters), then for the current PIN when the account has one, then waits up to 20 seconds for a card. It writes a new random card id to the card and then a `card_added` event with that id and the name. A new card gets the application, the file and its keys first.
 - A card that held an id before gets a new one. If the old id was a card of any account, the till writes a `card_removed` for it in the same transaction.
 - Removing a card is done on the server (admin UI, on the account's page). A till learns it with its next pull; until then, and while it is offline, the card still works there.
-- Creating the application needs the card master key (CMK). CMK providers are tried one after another; each gets the UID and answers with a key, several keys to try in order, or nothing. A key of 16 bytes is AES-128 or 2TDEA, whichever the card has; a key of 24 bytes is 3TDEA (3K3DES). The built-in provider `zeros` is the key of a card as delivered. The built-in provider `emk` answers, for each configured site master key, with the 3K3DES key diversified from it by the UID. The till does not change the CMK.
+- Creating the application needs the card master key (CMK). CMK providers are tried one after another; each gets the UID and answers with a key, several keys to try in order, or nothing. A key of 16 bytes is AES-128 or 2TDEA, whichever the card has; a key of 24 bytes is 3TDEA (3K3DES). The built-in provider `zeros` is the key of a card as delivered. The built-in provider `emk` answers, for each configured site master key, with the 3K3DES key diversified from it by the UID. The built-in provider `aes` answers with each configured static AES-128 key as it is, not diversified. The till does not change the CMK.
 - `aid`, `file`, `KEY` and the provider list are the `[desfire]` table of the config file, the same on every till, pushed by the Ansible playbook.
 - The till stores the card ids it wrote and the names given to them, as events. It never stores a card's UID, and logs nothing read from a card.
 - If the reader is missing, retry every 2 seconds and report it as offline.
@@ -519,8 +520,9 @@ terminator = "enter"
 aid           = "F54230"     # 6 hex digits, written as a number
 file          = 1
 key           = "..."        # AES-128, 32 hex digits
-cmk_providers = ["zeros"]    # zeros | emk | package.module:function
+cmk_providers = ["zeros"]    # zeros | emk | aes | package.module:function
 emk_master_keys = []         # for emk: 3K3DES site master keys, 48 hex digits each
+aes_cmks = []                # for aes: static AES-128 master keys, 32 hex digits each
 
 [pin]
 argon2_memory_kib  = 65536
