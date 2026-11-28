@@ -1,0 +1,61 @@
+# Where the two projects are on the machine that runs Ansible.
+till_src: "{{ playbook_dir }}/../../"
+till_server_src: "{{ playbook_dir }}/../../../mate-kassa-server/"
+
+# Generated secrets are kept beside the playbook; back this directory up.
+till_credentials_dir: "{{ playbook_dir }}/credentials"
+
+# --- server (only for hosts in the `server` group) ---
+till_server_port: 8000
+# The admin UI has no TLS: bind to a VPN or LAN address, never the open internet.
+till_server_bind: "0.0.0.0:{{ till_server_port }}"
+till_timezone: Europe/Ljubljana
+
+# --- till ---
+till_server_url: https://mate.coolify.pve.si
+till_language: sl                # sl | en
+till_port: 8080
+# The device token from the server's admin UI (Devices, Create), read from
+# credentials/<host>.token. Only with a host in the `server` group can it stay
+# empty: the playbook then registers the till there itself, using these two.
+till_device_token: "{{ lookup('ansible.builtin.file', till_credentials_dir + '/' + inventory_hostname + '.token', errors='ignore') | default('', true) | trim }}"
+till_device_name: "{{ till_device_id }}"
+till_location_id: main
+till_location_name: Main
+
+till_barcode_backend: sim        # evdev | serial | sim
+till_barcode_device: ""          # /dev/input/by-id/usb-...-event-kbd
+till_card_backend: sim           # pcsc | evdev | sim | none
+till_card_device: ""             # pcsc: part of the reader's name; empty: the first reader
+
+# Member cards for the pcsc card backend: MIFARE DESFire EV3 (spec 4.4). The
+# same on every till, so that a card written at one opens the account at all.
+till_desfire_aid: "54414D"       # application id as a number; goes to the card as 4D 41 54 ("MAT")
+till_desfire_file: 1             # file number, 0 to 31
+# The AES-128 key every card's keys are derived from: 32 hex digits in
+# credentials/desfire.key. The playbook makes one if the file is missing.
+till_desfire_key: "{{ lookup('ansible.builtin.file', till_credentials_dir + '/desfire.key', errors='ignore') | default('', true) | trim }}"
+# Where the master key of a card that is being written comes from, tried in
+# this order: `zeros` (a card as delivered), `emk` (a 3K3DES key diversified by
+# the UID from each site master key below), or package.module:function (see
+# src/till/desfire/cmk.py).
+till_desfire_cmk_providers: [emk, zeros]
+# Site master keys of the `emk` provider: credentials/emk_master_keys, one key
+# of 48 hex digits per line, tried in that order. Lines starting with # are
+# comments.
+till_desfire_emk_master_keys: "{{ lookup('ansible.builtin.file', till_credentials_dir + '/emk_master_keys', errors='ignore') | default('', true) | split('\n') | map('trim') | reject('match', '^(#.*)?$') | list }}"
+
+# Empty: the first directory under /sys/class/backlight, if there is one.
+till_backlight: ""
+
+# PIN hashing cost, the same on every till: a hash carries the parameters it
+# was made with, so a PIN set on any till costs this much to check on all of
+# them. Tuned for the slowest till, a Pi 3, where 3 passes took 2.0 s
+# (spec 2.7 asks for about half a second). Check with `till bench-pin`.
+till_argon2_memory_kib: 65536
+till_argon2_passes: 1
+till_argon2_lanes: 1
+
+# Spec 7.1: the read-only overlay goes on last. It needs /var/lib/till on its
+# own partition, and every later change means turning it off first.
+till_enable_overlay: false

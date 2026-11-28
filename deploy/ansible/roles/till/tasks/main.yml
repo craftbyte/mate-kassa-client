@@ -1,0 +1,400 @@
+- name: Stop when a reader has no device path
+  ansible.builtin.assert:
+    that:
+      - till_barcode_backend not in ['evdev', 'serial'] or till_barcode_device != ''
+      - till_card_backend != 'evdev' or till_card_device != ''
+    fail_msg: >-
+      Set till_barcode_device (and till_card_device) in inventory.yml to the reader's path.
+      On the Pi, `ls /dev/input/by-id/` lists them.
+
+- name: Stop when the member cards are not fully set up
+  ansible.builtin.assert:
+    that:
+      - till_desfire_aid is match('^[0-9A-Fa-f]{6}$')
+      - till_desfire_aid | lower != '000000'
+      - till_desfire_file | int >= 0
+      - till_desfire_file | int <= 31
+    fail_msg: >-
+      till_card_backend is pcsc: set till_desfire_aid (6 hex digits) and till_desfire_file
+      (0 to 31) in group_vars/all.yml.
+  when: till_card_backend == 'pcsc'
+
+# One key for all tills, like the pepper: every till must derive the same card
+# keys. Put an existing key into credentials/desfire.key (32 hex digits) before
+# the first run, or let this make a new one. A card written with one key is
+# unreadable with another, so keep the file safe.
+- name: Generate the member card key once
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.shell: |
+    umask 077
+    mkdir -p "{{ till_credentials_dir }}"
+    openssl rand -hex 16 > "{{ till_credentials_dir }}/desfire.key"
+  args:
+    creates: "{{ till_credentials_dir }}/desfire.key"
+  when: till_card_backend == 'pcsc'
+
+- name: Stop when the member card key is not an AES-128 key in hex
+  ansible.builtin.assert:
+    that: till_desfire_key is match('^[0-9A-Fa-f]{32}$')
+    fail_msg: "credentials/desfire.key must hold exactly 32 hex digits."
+  no_log: true
+  when: till_card_backend == 'pcsc'
+
+- name: Stop when the emk CMK provider has no usable master keys
+  ansible.builtin.assert:
+    that:
+      - till_desfire_emk_master_keys | length > 0
+      - till_desfire_emk_master_keys | reject('match', '^[0-9A-Fa-f]{48}$') | list | length == 0
+    fail_msg: >-
+      cmk provider emk: put the site master keys into credentials/emk_master_keys,
+      one key of 48 hex digits per line.
+  no_log: true
+  when: till_card_backend == 'pcsc' and 'emk' in till_desfire_cmk_providers
+
+# pyscard is built on the till: swig and the PC/SC headers. pcscd and libccid
+# are what talks to the reader.
+- name: Install PC/SC for the card reader
+  become: true
+  ansible.builtin.apt:
+    name: [pcscd, libccid, libpcsclite-dev, swig, pkg-config]
+    install_recommends: false
+    cache_valid_time: 3600
+  when: till_card_backend == 'pcsc'
+
+# The kernel's own NFC driver takes readers such as the ACR122U away from pcscd.
+- name: Keep the kernel's NFC drivers off the card reader
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/modprobe.d/till-pcsc.conf
+    content: |
+      # Written by Ansible: the card reader belongs to pcscd.
+      blacklist pn533_usb
+      blacklist pn533
+      blacklist nfc
+    mode: "0644"
+  register: nfc_blacklist
+  when: till_card_backend == 'pcsc'
+
+- name: Unload the kernel's NFC drivers
+  become: true
+  ansible.builtin.shell: modprobe -r pn533_usb pn533 nfc 2>/dev/null || true
+  changed_when: false
+  when: till_card_backend == 'pcsc' and nfc_blacklist is changed
+
+# pcscd asks polkit who may use a reader, and the backend has no login session.
+- name: Let the backend use the card reader
+  become: true
+  ansible.builtin.copy:
+    src: polkit-till-pcsc.rules
+    dest: /etc/polkit-1/rules.d/50-till-pcsc.rules
+    mode: "0644"
+  when: till_card_backend == 'pcsc'
+
+- name: Start the PC/SC service with a reader
+  become: true
+  ansible.builtin.systemd_service:
+    name: pcscd.socket
+    enabled: true
+    state: started
+  when: till_card_backend == 'pcsc'
+
+- name: Install the kiosk and the build tools for evdev
+  become: true
+  ansible.builtin.apt:
+    name: [cage, chromium, gcc, python3-dev, linux-libc-dev]
+    install_recommends: false
+    cache_valid_time: 3600
+
+# `input` for the scanner and card reader (evdev), `video` for the backlight.
+- name: Create the backend user
+  become: true
+  ansible.builtin.user:
+    name: till
+    system: true
+    home: /var/lib/till
+    create_home: false
+    shell: /usr/sbin/nologin
+    groups: [input, video]
+    append: true
+
+- name: Create the kiosk user
+  become: true
+  ansible.builtin.user:
+    name: kiosk
+    shell: /usr/sbin/nologin
+    groups: [video, render, input]
+    append: true
+
+- name: Create the config and data directories
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: till
+    mode: "0750"
+  loop:
+    - { path: /etc/till, owner: root }
+    - { path: /var/lib/till, owner: till }
+
+# The pepper is the same on every till (spec 2.7), so it is made once on the
+# machine that runs Ansible and kept there as the safe copy.
+- name: Generate the PIN pepper once
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.shell: |
+    umask 077
+    mkdir -p "{{ till_credentials_dir }}"
+    openssl rand -base64 32 > "{{ till_credentials_dir }}/pepper.b64"
+  args:
+    creates: "{{ till_credentials_dir }}/pepper.b64"
+
+- name: Install the PIN pepper
+  become: true
+  ansible.builtin.shell: umask 077; base64 -d > /etc/till/pepper && chown till:till /etc/till/pepper
+  args:
+    stdin: "{{ lookup('ansible.builtin.file', till_credentials_dir + '/pepper.b64') }}"
+    creates: /etc/till/pepper
+  no_log: true
+
+- name: Look for this till's device token
+  become: true
+  ansible.builtin.stat:
+    path: /etc/till/device-token
+  register: token_file
+
+- name: Read the server this till was set up for
+  become: true
+  ansible.builtin.shell: sed -n 's/^server_url *= *"\(.*\)"$/\1/p' /etc/till/config.toml 2>/dev/null || true
+  register: old_server
+  changed_when: false
+
+- name: Decide what has to happen to the token
+  ansible.builtin.set_fact:
+    server_changed: "{{ old_server.stdout | trim not in ['', till_server_url] }}"
+    can_register: "{{ till_device_token == '' and groups['server'] | length > 0 }}"
+
+- name: Stop when there is no token for this till
+  ansible.builtin.assert:
+    that: till_device_token != '' or can_register or (token_file.stat.exists and not server_changed)
+    fail_msg: >-
+      No device token for {{ inventory_hostname }} on {{ till_server_url }}. Create the device
+      "{{ till_device_id }}" under Devices in the server's admin UI and put the token it shows
+      into credentials/{{ inventory_hostname }}.token.
+
+# Before anything on the till is touched: a wrong token or device id stops here.
+- name: Check the token against the server
+  when: till_device_token != ''
+  ansible.builtin.uri:
+    url: "{{ till_server_url }}/v1/device/me"
+    headers:
+      Authorization: "Bearer {{ till_device_token }}"
+  register: device_me
+  failed_when: device_me.status != 200 or device_me.json.device_id != till_device_id
+  no_log: true
+
+# A till's events and cursor belong to one server. The old database is kept
+# beside the new one, in case it held sales that were never pushed.
+- name: Set the old server's data aside
+  when: server_changed
+  become: true
+  ansible.builtin.shell: |
+    set -e
+    systemctl stop till.service 2>/dev/null || true
+    aside=/var/lib/till/from-old-server-$(date +%Y%m%d-%H%M%S)
+    mkdir -m 0700 "$aside"
+    find /var/lib/till -maxdepth 1 -type f -name 'till.db*' -exec mv {} "$aside"/ \;
+    chown -R till:till "$aside"
+    rm -f /etc/till/device-token
+
+- name: Register the till on the server
+  when: can_register and (server_changed or not token_file.stat.exists)
+  delegate_to: "{{ groups['server'] | first | default(inventory_hostname) }}"
+  become: true
+  become_user: till-server
+  environment:
+    TILL_DB_PATH: /var/lib/till-server/till-server.db
+  block:
+    - name: Create the till's location on the server
+      ansible.builtin.command:
+        argv:
+          - /opt/till-server/.venv/bin/python
+          - -c
+          - |
+            import os, sys
+            from till_server import catalogue
+            from till_server.db import Database
+            location_id, name = sys.argv[1:]
+            with Database(os.environ["TILL_DB_PATH"]).write() as conn:
+                if all(location.id != location_id for location in catalogue.list_locations(conn)):
+                    catalogue.create_location(conn, location_id, name)
+                    print("created")
+          - "{{ till_location_id }}"
+          - "{{ till_location_name }}"
+      register: location
+      changed_when: "'created' in location.stdout"
+
+    - name: Create the device on the server
+      ansible.builtin.command:
+        argv:
+          - /opt/till-server/.venv/bin/till-server
+          - create-device
+          - "{{ till_device_id }}"
+          - "{{ till_device_name }}"
+          - "{{ till_location_id }}"
+      register: new_device
+      no_log: true
+
+- name: Keep the device token on the till
+  when: till_device_token != '' or new_device is changed
+  become: true
+  ansible.builtin.copy:
+    content: "{{ till_device_token or new_device.stdout | trim }}"
+    dest: /etc/till/device-token
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart till
+
+- name: Read the device token
+  become: true
+  ansible.builtin.slurp:
+    src: /etc/till/device-token
+  register: device_token
+  no_log: true
+
+- name: Find the panel backlight
+  ansible.builtin.find:
+    paths: /sys/class/backlight
+    file_type: any
+  register: backlights
+
+- name: Write the till config
+  become: true
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: /etc/till/config.toml
+    owner: root
+    group: till
+    mode: "0640"
+  no_log: true
+  notify: Restart till
+
+- name: Copy the till code
+  ansible.posix.synchronize:
+    src: "{{ till_src }}"
+    dest: /opt/till/
+    delete: true
+    rsync_opts:
+      - --exclude=.venv
+      - --exclude=__pycache__
+      - --exclude=.pytest_cache
+      - --exclude=.hypothesis
+      - --exclude=.git
+      - --exclude=tests
+      - --exclude=deploy
+      - --exclude=sim
+      - --exclude=Hackspace*.md
+  # The kiosk too: the page keeps running its old scripts and styles otherwise.
+  notify:
+    - Restart till
+    - Restart till-kiosk
+
+- name: Install the till's dependencies
+  ansible.builtin.command: >-
+    uv sync --locked --no-dev --extra evdev --extra serial
+    {{ '--extra pcsc' if till_card_backend == 'pcsc' else '' }}
+  args:
+    chdir: /opt/till
+  environment:
+    UV_PYTHON_INSTALL_DIR: /opt/uv-python
+    UV_PYTHON_PREFERENCE: system
+  register: till_sync
+  changed_when: "'Installed' in till_sync.stderr or 'Uninstalled' in till_sync.stderr"
+  notify: Restart till
+
+# cage draws its own pointer, also with only a touchscreen attached, and the
+# page cannot hide that one. This theme's pointer is one transparent pixel.
+- name: Install the invisible cursor theme
+  become: true
+  ansible.builtin.copy:
+    src: cursors/
+    dest: /usr/local/share/till-cursors/
+    owner: root
+    group: root
+    mode: "0644"
+    directory_mode: "0755"
+  notify: Restart till-kiosk
+
+- name: Install the PAM service of the kiosk session
+  become: true
+  ansible.builtin.copy:
+    src: pam-till-kiosk
+    dest: /etc/pam.d/till-kiosk
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the systemd units
+  become: true
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - till.service
+    - till-kiosk.service
+  notify:
+    - Restart till
+    - Restart till-kiosk
+
+# The kiosk owns the first console.
+- name: Turn off the login prompt on tty1
+  become: true
+  ansible.builtin.systemd_service:
+    name: getty@tty1.service
+    enabled: false
+    state: stopped
+
+- name: Start the backend and the kiosk
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - till.service
+    - till-kiosk.service
+
+- name: Restart now if anything changed
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for the till to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ till_port }}/api/status"
+  register: status
+  until: status.status == 200
+  retries: 30
+  delay: 2
+
+- name: Turn the read-only overlay on
+  when: till_enable_overlay
+  become: true
+  block:
+    - name: Check that the database has its own partition
+      ansible.builtin.command: mountpoint -q /var/lib/till
+      changed_when: false
+
+    - name: Read the overlay state
+      ansible.builtin.command: raspi-config nonint get_overlay_conf
+      register: overlay
+      changed_when: false
+
+    - name: Enable the overlay (takes effect after a reboot)
+      ansible.builtin.command: raspi-config nonint do_overlayfs 0
+      when: overlay.stdout | trim != "0"

@@ -1,0 +1,15 @@
+# Deploys the Hackspace Till: the tills with their kiosk, and a server if the
+# inventory names a host for one.
+#
+#   ansible-playbook site.yml -K
+- name: Server
+  hosts: server
+  roles:
+    - common
+    - till_server
+
+- name: Tills
+  hosts: tills
+  roles:
+    - common
+    - till

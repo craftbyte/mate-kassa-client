@@ -1,0 +1,61 @@
+# Simulator mode: the whole till on a laptop, no hardware (spec 7.2).
+#
+#   uv run till --config config.sim.toml run         # then open http://127.0.0.1:8080
+#
+# Like any till, it needs its server once for the first sync (spec 3.3).
+#
+# Every key is listed with its default, except where a comment says otherwise.
+# Paths are relative to the directory the command runs in.
+
+server_url  = "http://127.0.0.1:8000"   # no default; the till-server on this machine
+device_id   = "till-sim"                # no default
+token       = "sim-token"               # no default; the device token from the server admin UI
+language    = "sl"                      # sl | en
+pepper_file = "sim/pepper"              # default /etc/till/pepper; created here in simulator mode
+db_path     = "sim/till.db"             # default /var/lib/till/till.db
+host        = "127.0.0.1"               # loopback only; any other address is refused
+port        = 8080
+username_repeat_seconds = 2             # ignore a repeat of the same username for this long (4.3)
+backlight   = ""                        # on a Pi: a directory under /sys/class/backlight, dimmed when idle
+
+[barcode]
+backend    = "sim"                      # evdev | serial | sim; default evdev
+device     = ""                         # /dev/input/by-id/... for evdev
+terminator = "enter"
+
+[card]
+backend    = "sim"                      # pcsc | evdev | sim | none; default evdev
+device     = ""                         # pcsc: part of the reader's name, or empty for the first
+terminator = "enter"
+
+# Member cards, only with [card] backend = "pcsc" (README, "Member cards"):
+# [desfire]
+# aid           = "F54230"              # 6 hex digits, written as a number
+# file          = 1                     # 0 to 31
+# key           = "00112233445566778899aabbccddeeff"   # AES-128, the same on every till
+# cmk_providers = ["zeros"]            # zeros | emk | package.module:function
+# emk_master_keys = []                  # for emk: 3K3DES site master keys, 48 hex digits each
+
+[pin]
+argon2_memory_kib  = 65536
+argon2_passes      = 3
+argon2_lanes       = 1
+lock_after_wrong   = 5
+lock_first_seconds = 60
+lock_max_seconds   = 3600
+
+[ui]
+cart_idle_seconds = 60
+dim_after_minutes = 10
+sound             = true
+topup_min_cents   = 100
+topup_max_cents   = 50000
+
+[sync]
+interval_seconds        = 15
+after_event_seconds     = 1
+device_check_seconds    = 300
+request_timeout_seconds = 10
+backoff_min_seconds     = 5
+backoff_max_seconds     = 60
+online_within_seconds   = 60

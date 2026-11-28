@@ -1,0 +1,55 @@
+[project]
+name = "till"
+version = "0.1.0"
+description = "Hackspace Till: the Raspberry Pi till (local backend and kiosk UI)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "pydantic>=2.7",
+    "uvicorn>=0.30",
+    "websockets>=13",     # WebSocket support for uvicorn
+    "argon2-cffi>=23.1",  # PIN hashing (spec 2.7)
+    "httpx>=0.27",        # the sync worker's HTTP client
+    "segno>=1.6",         # payment QR codes (spec 6), pure Python
+    "cryptography>=43",   # AES and CMAC for the member cards (spec 4.4)
+]
+
+[project.optional-dependencies]
+# Hardware backends. Imported only inside their reader backends, so the
+# simulator runs without them on any OS.
+evdev = ["evdev>=1.7; sys_platform == 'linux'"]
+serial = ["pyserial>=3.5"]
+# Member cards over PC/SC. Building it needs swig and libpcsclite-dev on Linux.
+pcsc = ["pyscard>=2.1"]
+
+[project.scripts]
+till = "till.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "hypothesis>=6.100",
+    "httpx>=0.27",  # FastAPI's TestClient, WebSocket tests included
+    "zxing-cpp>=2.2",  # decodes the generated QR codes in the tests
+    "numpy>=2.1",      # the image handed to zxing-cpp
+]
+# The browser tests in tests/ui; kept apart so the unit suite needs no browser:
+#   uv run --group ui playwright install chromium && uv run --group ui pytest tests/ui
+ui = [
+    "playwright>=1.49",  # page.clock
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "till"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "ui: browser test of the touchscreen UI; needs `uv run --group ui pytest tests/ui`",
+    "till: options for the backend of one browser test",
+    "screen: the first screen a browser test waits for",
+]

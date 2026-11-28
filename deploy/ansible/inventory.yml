@@ -1,0 +1,26 @@
+# The tills, and optionally a server installed by this playbook.
+all:
+  hosts:
+    garaza-kassa:
+      ansible_host: 10.32.50.118
+      ansible_user: pi
+      # As created under Devices in the server's admin UI. Its token is in
+      # credentials/garaza-kassa.token (see the README).
+      till_device_id: garaza-kassa
+      # The USB barcode scanner.
+      till_barcode_backend: evdev
+      till_barcode_device: /dev/input/by-id/usb-13ba_Barcode_Reader-event-kbd
+      # The DSI touchscreen's backlight, dimmed by the till when idle. The
+      # playbook would find it on its own; named here so it cannot pick another.
+      till_backlight: /sys/class/backlight/10-0045
+      # Member cards on the OMNIKEY 5022 (PC/SC); the card settings are in group_vars/all.yml.
+      till_card_backend: pcsc
+  children:
+    # The server runs on Coolify (see the server's README), so no host here.
+    # A host listed here gets the server installed with systemd instead; set
+    # till_server_url to its address then.
+    server:
+      hosts: {}
+    tills:
+      hosts:
+        garaza-kassa:

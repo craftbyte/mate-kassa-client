@@ -1,0 +1,13 @@
+- name: Restart till
+  become: true
+  ansible.builtin.systemd_service:
+    name: till.service
+    state: restarted
+    daemon_reload: true
+
+- name: Restart till-kiosk
+  become: true
+  ansible.builtin.systemd_service:
+    name: till-kiosk.service
+    state: restarted
+    daemon_reload: true

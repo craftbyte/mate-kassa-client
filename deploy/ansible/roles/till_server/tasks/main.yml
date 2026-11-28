@@ -1,0 +1,94 @@
+- name: Create the service user
+  become: true
+  ansible.builtin.user:
+    name: till-server
+    system: true
+    home: /var/lib/till-server
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Copy the server code
+  ansible.posix.synchronize:
+    src: "{{ till_server_src }}"
+    dest: /opt/till-server/
+    delete: true
+    rsync_opts:
+      - --exclude=.venv
+      - --exclude=__pycache__
+      - --exclude=.pytest_cache
+      - --exclude=.hypothesis
+      - --exclude=.git
+      - --exclude=tests
+      - --exclude=*.db
+      - --exclude=*.db-*
+      - --exclude=Hackspace*.md
+      - --exclude=Dockerfile
+  notify: Restart till-server
+
+- name: Install the server's dependencies
+  ansible.builtin.command: uv sync --locked --no-dev
+  args:
+    chdir: /opt/till-server
+  environment:
+    # Only used when the system Python is older than the project needs.
+    UV_PYTHON_INSTALL_DIR: /opt/uv-python
+    UV_PYTHON_PREFERENCE: system
+  register: server_sync
+  changed_when: "'Installed' in server_sync.stderr or 'Uninstalled' in server_sync.stderr"
+  notify: Restart till-server
+
+- name: Create the settings directory
+  become: true
+  ansible.builtin.file:
+    path: /etc/till-server
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the settings
+  become: true
+  ansible.builtin.template:
+    src: env.j2
+    dest: /etc/till-server/env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart till-server
+
+- name: Install the systemd units
+  become: true
+  ansible.builtin.copy:
+    src: "{{ till_server_src }}deploy/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - till-server.service
+    - till-server-backup.service
+    - till-server-backup.timer
+  notify: Restart till-server
+
+- name: Start the server and the nightly backup
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - till-server.service
+    - till-server-backup.timer
+
+- name: Restart now if anything changed
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for the server to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ till_server_port }}/healthz"
+  register: health
+  until: health.status == 200
+  retries: 30
+  delay: 2

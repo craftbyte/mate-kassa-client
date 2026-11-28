@@ -1,0 +1,37 @@
+# Written by Ansible; change the inventory, not this file.
+server_url  = "{{ till_server_url }}"
+device_id   = "{{ till_device_id }}"
+token       = "{{ device_token.content | b64decode | trim }}"
+language    = "{{ till_language }}"
+pepper_file = "/etc/till/pepper"
+db_path     = "/var/lib/till/till.db"
+host        = "127.0.0.1"
+port        = {{ till_port }}
+backlight   = "{{ till_backlight or (backlights.files | map(attribute='path') | sort | first | default('')) }}"
+
+[barcode]
+backend    = "{{ till_barcode_backend }}"
+device     = "{{ till_barcode_device }}"
+terminator = "enter"
+
+[card]
+backend    = "{{ till_card_backend }}"
+device     = "{{ till_card_device }}"
+terminator = "enter"
+
+{% if till_card_backend == 'pcsc' %}
+# Member cards (spec 4.4). The key comes from credentials/desfire.key.
+[desfire]
+aid           = "{{ till_desfire_aid | upper }}"
+file          = {{ till_desfire_file | int }}
+key           = "{{ till_desfire_key }}"
+cmk_providers = {{ till_desfire_cmk_providers | to_json }}
+{% if 'emk' in till_desfire_cmk_providers %}
+emk_master_keys = {{ till_desfire_emk_master_keys | to_json }}
+{% endif %}
+
+{% endif %}
+[pin]
+argon2_memory_kib = {{ till_argon2_memory_kib }}
+argon2_passes     = {{ till_argon2_passes }}
+argon2_lanes      = {{ till_argon2_lanes }}

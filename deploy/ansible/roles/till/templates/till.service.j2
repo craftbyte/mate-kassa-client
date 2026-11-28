@@ -1,0 +1,25 @@
+[Unit]
+Description=Hackspace Till backend
+After=network.target
+{% if till_card_backend == 'pcsc' %}
+Wants=pcscd.socket
+After=pcscd.socket
+{% endif %}
+
+[Service]
+Type=exec
+User=till
+Group=till
+ExecStart=/opt/till/.venv/bin/till --config /etc/till/config.toml run
+Restart=always
+RestartSec=2
+
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/till
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

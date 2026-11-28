@@ -1,0 +1,5 @@
+# Gives the kiosk a logind session, so cage gets the display and the touchscreen.
+auth     required pam_permit.so
+account  required pam_unix.so
+session  required pam_unix.so
+session  required pam_systemd.so

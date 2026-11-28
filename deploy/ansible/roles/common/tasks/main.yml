@@ -1,0 +1,40 @@
+- name: Install base packages
+  become: true
+  ansible.builtin.apt:
+    name: [rsync, curl, ca-certificates]
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install uv
+  become: true
+  ansible.builtin.shell: curl -LsSf https://astral.sh/uv/install.sh | sh
+  environment:
+    UV_INSTALL_DIR: /usr/local/bin
+    UV_NO_MODIFY_PATH: "1"
+  args:
+    creates: /usr/local/bin/uv
+
+# The code belongs to the login user, so the services cannot change it and
+# rsync needs no sudo.
+- name: Create the code and interpreter directories
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0755"
+  loop: "{{ ['/opt/uv-python'] + code_dirs }}"
+  vars:
+    code_dirs: "{{ (['/opt/till-server'] if inventory_hostname in groups['server'] else []) + (['/opt/till'] if inventory_hostname in groups['tills'] else []) }}"
+
+# A host that used to be the server keeps its database in /var/lib/till-server.
+- name: Stop a server that is no longer wanted on this host
+  when: inventory_hostname not in groups['server']
+  become: true
+  ansible.builtin.shell: |
+    systemctl is-enabled --quiet till-server.service 2>/dev/null || exit 0
+    systemctl disable --now till-server.service till-server-backup.timer
+    echo stopped
+  register: retired
+  changed_when: "'stopped' in retired.stdout"
