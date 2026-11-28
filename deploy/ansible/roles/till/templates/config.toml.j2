@@ -32,6 +32,13 @@ emk_master_keys = {{ till_desfire_emk_master_keys | to_json }}
 {% if 'aes' in till_desfire_cmk_providers %}
 aes_cmks = {{ till_desfire_aes_cmks | to_json }}
 {% endif %}
+{% if till_fido_rp_id %}
+
+# Member keys on FIDO2 security keys (spec 4.4): the card id in a resident
+# credential under this relying-party id. Reads use no user verification.
+[fido]
+rp_id = "{{ till_fido_rp_id }}"
+{% endif %}
 
 {% endif %}
 [pin]

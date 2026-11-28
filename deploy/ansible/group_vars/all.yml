@@ -48,6 +48,10 @@ till_desfire_emk_master_keys: "{{ lookup('ansible.builtin.file', till_credential
 # Static AES-128 master keys of the `aes` provider: credentials/aes_cmks, one
 # key of 32 hex digits per line, tried in that order. # lines are comments.
 till_desfire_aes_cmks: "{{ lookup('ansible.builtin.file', till_credentials_dir + '/aes_cmks', errors='ignore') | default('', true) | split('\n') | map('trim') | reject('match', '^(#.*)?$') | list }}"
+# Member keys on FIDO2 security keys (spec 4.4), only with the pcsc card
+# backend. Empty: off. Set to the relying-party id (a host name) that the card
+# id is stored under; the same on every till. Installs the `fido` extra.
+till_fido_rp_id: "mate.leftclick.si"
 
 # Empty: the first directory under /sys/class/backlight, if there is one.
 till_backlight: ""

@@ -56,6 +56,19 @@ def card_is_active(conn: sqlite3.Connection, card_id: str) -> bool:
     return row is not None
 
 
+def find_card_fido(conn: sqlite3.Connection, card_id: str) -> tuple[str, str] | None:
+    """An active FIDO key's stored (credential_id, public_key), both base64url.
+
+    None when the card is unknown, removed, or a DESFire card (no key material).
+    """
+    row = conn.execute(
+        "SELECT fido_credential_id, fido_public_key FROM cards "
+        "WHERE card_id = ? AND removed = 0 AND fido_credential_id IS NOT NULL",
+        (card_id,),
+    ).fetchone()
+    return (row["fido_credential_id"], row["fido_public_key"]) if row else None
+
+
 def find_account_by_shown_name(conn: sqlite3.Connection, shown_name: str) -> Account | None:
     """Look an account up by the name it is shown under, active or not.
 

@@ -21,6 +21,8 @@ evdev = ["evdev>=1.7; sys_platform == 'linux'"]
 serial = ["pyserial>=3.5"]
 # Member cards over PC/SC. Building it needs swig and libpcsclite-dev on Linux.
 pcsc = ["pyscard>=2.1"]
+# Member keys over FIDO2/CTAP2 (NFC): the card id in a resident credential.
+fido = ["fido2>=1.2", "pyscard>=2.1"]
 
 [project.scripts]
 till = "till.cli:main"
@@ -32,6 +34,7 @@ dev = [
     "httpx>=0.27",  # FastAPI's TestClient, WebSocket tests included
     "zxing-cpp>=2.2",  # decodes the generated QR codes in the tests
     "numpy>=2.1",      # the image handed to zxing-cpp
+    "fido2>=1.2",      # the member-key tests (till.fido); real CTAP2/COSE types
 ]
 # The browser tests in tests/ui; kept apart so the unit suite needs no browser:
 #   uv run --group ui playwright install chromium && uv run --group ui pytest tests/ui

@@ -41,6 +41,18 @@ class ScanPipeline:
             return
         self._hub.publish(_message(result, source))
 
+    def fido_credentials(self, card_id: str) -> Any:
+        """A FIDO key's stored verification material for `card_id`, or None.
+
+        Given to the card reader so a read can verify a key against what was
+        kept when it was enrolled. Called from the reader's thread.
+        """
+        from till.fido.tag import stored_credential
+
+        with self._db.read() as conn:
+            found = queries.find_card_fido(conn, card_id)
+        return stored_credential(*found) if found is not None else None
+
     def handle_tag(self, card_id: str | None) -> None:
         """A member card on the PC/SC reader (spec 4.4). Called from the reader's thread.
 

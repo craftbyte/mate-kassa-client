@@ -130,6 +130,12 @@ the debug panel and does the till create a missing pepper file itself.
 | `emk_master_keys` | Site master keys of the `emk` provider: 3K3DES keys of 48 hex digits | `[]` |
 | `aes_cmks` | Static AES-128 master keys of the `aes` provider: 32 hex digits each | `[]` |
 
+`[fido]`, optional, only with `[card] backend = "pcsc"` (see "Member keys" below):
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `rp_id` | The relying-party id (a host name) the card id is stored under on a FIDO2 key. The same on every till | none; required in the table |
+
 `[pin]`:
 
 | Key | Meaning | Default |
@@ -223,6 +229,34 @@ go to the card (`30 42 F5` for `aid = "F54230"`), and `n` one byte: 0, 1 or 2.
 - The till stores the card ids it wrote and their names, as events. It never
   stores a card's UID and logs nothing read from a card.
 - Cards with random UID switched on are refused.
+
+## Member keys
+
+With a `[fido]` table (and `[card] backend = "pcsc"`) the same reader also
+accepts **FIDO2 security keys** as member credentials, alongside DESFire cards.
+A key carries the same kind of random card id, in a **resident (discoverable)
+credential** whose *user handle* is the card id, under the configured `rp_id`.
+Everything downstream is identical: a `card_added` ties the id to an account,
+`card_removed` revokes it, and a tap opens the account without the PIN. A token
+on the reader is auto-detected: a FIDO2 key is tried first (so a key that also
+emulates a DESFire card is used as a key), and a token with no FIDO applet is
+read or written as a DESFire card.
+
+- **Reading** never uses user verification: the till asks for an assertion
+  under `rp_id` and reads the user handle. It then **verifies the assertion
+  signature** against the credential's public key, which was captured at
+  enrollment and stored (with the credential id) in the `card_added` event — so
+  every synced till can check it. A key that does not verify, or whose card is
+  unknown or removed, opens nothing. The fresh random challenge of each read
+  makes a captured answer useless next time.
+- **Enrolling** ("Write card", same flow as a card) creates a resident
+  credential with a new card id. User verification is used **only** when the
+  key refuses to store a resident credential without it; then the till asks for
+  the key's own PIN on screen and the member holds the key again. Re-enrolling a
+  key adds a new credential; the newest wins on read and older ones are inert.
+- `fido2` (Yubico's python-fido2) does the CTAP2, CBOR, COSE and PIN/UV work.
+  It is an optional extra (`uv sync --extra fido`), imported only when `[fido]`
+  is set, so a till without member keys needs neither it nor the reader.
 
 ## Sync, first run and recovery
 

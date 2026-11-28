@@ -16,8 +16,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from till.cards import CardWrite
 from till.desfire.card import Desfire
-from till.desfire.tag import TagError, TagSettings, read_card, write_card
+from till.desfire.tag import TagError, TagSettings, is_desfire, read_card, write_card
+from till.fido.tag import CredentialLookup, FidoError, FidoSettings, read_fido, write_fido
 from till.readers import OnScan, OnState, ReaderState, Source
 
 log = logging.getLogger(__name__)
@@ -29,6 +31,9 @@ ATTEMPTS = 3  # per card on the reader, when the connection breaks while it is h
 # Called on the reader's thread with the card id a card holds, or None for a
 # card that is not one of ours.
 OnTag = Callable[[str | None], None]
+# Given the open connection, a fido2 Ctap2 for a FIDO2 key on it, or None when
+# the token is not a FIDO2 key. Reuses the connection the reader already holds.
+OpenCtap = Callable[["Connection"], Any]
 
 
 class Connection(Protocol):
@@ -56,9 +61,10 @@ OpenPort = Callable[[], Port]  # raises OSError while there is no reader
 @dataclass
 class _Write:
     card_id: str
+    key_pin: str | None = None  # a FIDO2 key's PIN, when one is needed to enroll
     done: threading.Event = field(default_factory=threading.Event)
-    error: TagError | None = None
-    previous: str | None = None  # the card id the card held before
+    error: TagError | FidoError | None = None
+    result: CardWrite | None = None
 
 
 class PcscTagReader:
@@ -68,16 +74,21 @@ class PcscTagReader:
         self,
         open_port: OpenPort,
         settings: TagSettings,
+        fido: FidoSettings | None = None,
+        open_ctap: OpenCtap | None = None,
         poll_seconds: float = POLL_SECONDS,
         retry_seconds: float = RETRY_SECONDS,
     ) -> None:
         self._open_port = open_port
         self._settings = settings
+        self._fido = fido  # None: this reader does not do FIDO2 keys
+        self._open_ctap = open_ctap
         self._poll_seconds = poll_seconds
         self._retry_seconds = retry_seconds
         self._state: ReaderState = "offline"
         self._on_state: OnState | None = None
         self._on_tag: OnTag | None = None
+        self._fido_lookup: CredentialLookup | None = None
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -90,6 +101,10 @@ class PcscTagReader:
     def on_tag(self, callback: OnTag) -> None:
         """Where card reads go. Set before `start`."""
         self._on_tag = callback
+
+    def fido_credentials(self, lookup: CredentialLookup) -> None:
+        """How a FIDO2 read finds a card's stored public key to verify it. Set before `start`."""
+        self._fido_lookup = lookup
 
     async def start(self, on_scan: OnScan, on_state: OnState) -> None:
         # `on_scan` takes strings from a keyboard-mode reader; a card goes to `on_tag`.
@@ -107,15 +122,19 @@ class PcscTagReader:
 
     # --- writing, called from a request's thread ----------------------------------------
 
-    def write(self, card_id: str, timeout_seconds: float) -> str | None:
-        """Write `card_id` to the next card on the reader, or to the one lying on it.
+    def write(self, card_id: str, timeout_seconds: float, key_pin: str | None = None) -> CardWrite:
+        """Write `card_id` to the next card or key on the reader, or to the one lying on it.
 
-        Blocks until that is done and returns the id the card held before. TagError with code `card_unavailable`,
-        `card_busy`, `card_timeout`, `card_cancelled`, `card_foreign` or `card_failed`.
+        Blocks until that is done and returns what was written (the id the token
+        held before, and a key's verification material). `key_pin` is a FIDO2
+        key's PIN, needed only when a key will not store a credential without it.
+        TagError or FidoError with a stable `code` (`card_unavailable`,
+        `card_busy`, `card_timeout`, `card_cancelled`, `card_foreign`,
+        `card_failed`, or a `fido_*` code).
         """
         if self._state != "ok":
             raise TagError("card_unavailable", "the card reader is offline")
-        request = _Write(card_id)
+        request = _Write(card_id, key_pin)
         with self._lock:
             if self._write is not None:
                 raise TagError("card_busy", "another card is being written")
@@ -128,7 +147,8 @@ class PcscTagReader:
             request.done.wait()
         if request.error is not None:
             raise request.error
-        return request.previous
+        assert request.result is not None
+        return request.result
 
     def cancel_write(self) -> None:
         """Give up a `write` that still waits for its card."""
@@ -173,20 +193,26 @@ class PcscTagReader:
             self._stopping.wait(self._poll_seconds)
 
     def _do_read(self, port: Port) -> bool:
-        """Read the card and report it. False: the connection broke, try again."""
+        """Read the token and report it. False: the connection broke, try again."""
         try:
             connection = port.connect()
         except OSError:
             return False
+        card_id: str | None = None
         try:
-            card_id: str | None = read_card(Desfire(connection.transceive), self._settings)
-        except TagError:
-            card_id = None
+            # FIDO2 first: a key that also emulates DESFire must be read as a key.
+            if self._fido is not None:
+                card_id = self._read_fido(connection)  # the same card handle, not a new one
+            if card_id is None:
+                try:
+                    card_id = read_card(Desfire(connection.transceive), self._settings)
+                except TagError:
+                    card_id = None
         except OSError:
             return False
         finally:
             connection.close()
-        log.debug("card: read a card, %s", "ours" if card_id else "not ours")
+        log.debug("card: read a token, %s", "ours" if card_id else "not ours")
         if self._on_tag is not None:
             try:
                 self._on_tag(card_id)
@@ -194,20 +220,42 @@ class PcscTagReader:
                 log.error("card: could not handle a read (%s)", type(error).__name__)
         return True
 
+    def _read_fido(self, connection: Connection) -> str | None:
+        if self._open_ctap is None or self._fido is None or self._fido_lookup is None:
+            return None
+        try:
+            ctap = self._open_ctap(connection)
+            if ctap is None:
+                return None
+            return read_fido(ctap, self._fido, self._fido_lookup)
+        except OSError:
+            raise  # the card has gone: let _do_read try again
+        except Exception as error:  # a key we cannot read or verify is simply not ours
+            log.debug("card: fido read gave nothing (%s)", type(error).__name__)
+            return None
+
     def _do_write(self, port: Port, request: _Write) -> None:
         try:
             connection = port.connect()
             try:
-                request.previous = write_card(Desfire(connection.transceive), self._settings, request.card_id)
+                # FIDO2 first: a key that also emulates DESFire must be enrolled as a key.
+                ctap = self._open_ctap(connection) if self._open_ctap and self._fido else None
+                card = Desfire(connection.transceive)
+                if ctap is not None:
+                    request.result = write_fido(ctap, self._fido, request.card_id, request.key_pin)
+                elif is_desfire(card):
+                    request.result = write_card(card, self._settings, request.card_id)
+                else:
+                    raise TagError("card_foreign", "the token is neither a card this till reads nor a key")
             finally:
                 connection.close()
-        except TagError as error:
+        except (TagError, FidoError) as error:
             request.error = error
         except OSError:
             request.error = TagError("card_failed", "the card left the reader too early")
         except Exception as error:
             request.error = TagError("card_failed", type(error).__name__)
-        log.info("card: wrote a card: %s", request.error.code if request.error else "ok")
+        log.info("card: wrote a token: %s", request.error.code if request.error else "ok")
         request.done.set()
 
     def _set_state(self, state: ReaderState, error: OSError | None = None) -> None:

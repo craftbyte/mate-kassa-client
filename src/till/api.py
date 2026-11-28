@@ -36,7 +36,9 @@ from starlette.requests import HTTPConnection
 from till import __version__, backlight, epcqr, queries, sessions, upnqr
 from till.config import Config
 from till.db import Database
+from till.cards import CardWrite
 from till.desfire.tag import TagError
+from till.fido.tag import FidoError
 from till.errors import Refused
 from till.events import uuid7
 from till.hub import Hub
@@ -57,8 +59,8 @@ CARD_WAIT_SECONDS = 20  # how long Manage waits for a card to be held to the rea
 class TagWriter(Protocol):
     """The part of the PC/SC card reader the API uses (`till.readers.pcsc_backend`)."""
 
-    def write(self, card_id: str, timeout_seconds: float) -> str | None:
-        """Write a card id to the next card; returns the id that card held before."""
+    def write(self, card_id: str, timeout_seconds: float, key_pin: str | None = None) -> CardWrite:
+        """Write a card id to the next card or key; returns what was written."""
 
     def cancel_write(self) -> None: ...
 
@@ -104,6 +106,8 @@ class AuthIn(BaseModel):
 class CardIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)  # what the member calls this card
     current_pin: Pin | None = None
+    # A FIDO2 key's own PIN, sent on a retry after `fido_pin_required` (spec 4.4).
+    key_pin: str | None = Field(default=None, min_length=4, max_length=63)
 
 
 class LineIn(BaseModel):
@@ -393,12 +397,15 @@ def post_card(account_id: str, body: CardIn, s: S, token: Token) -> dict[str, An
         _check_pin(s, account_id, body.current_pin)
     card_id = str(uuid.uuid4())
     try:
-        previous = s.tags.write(card_id, CARD_WAIT_SECONDS)
-    except TagError as error:
+        write = s.tags.write(card_id, CARD_WAIT_SECONDS, body.key_pin)
+    except (TagError, FidoError) as error:
         log.info("card: not written (%s)", error.code)
         raise Refused(error.code, "the card was not written") from None
-    # Should this fail, the card holds an id nobody knows and opens nothing.
-    written = s.ledger.add_card(account_id, card_id, name, replaces=previous)
+    # Should this fail, the token holds an id nobody knows and opens nothing.
+    written = s.ledger.add_card(
+        account_id, card_id, name, replaces=write.previous,
+        fido_credential_id=write.fido_credential_id, fido_public_key=write.fido_public_key,
+    )
     return _wrote(s, written)
 
 

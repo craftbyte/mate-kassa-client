@@ -19,6 +19,30 @@ def write_config(tmp_path, body: str, pepper: bytes | None = bytes(32)):
     return path
 
 
+# A valid pcsc card backend, as member keys require.
+CARD = (
+    '[card]\nbackend = "pcsc"\n'
+    '[desfire]\naid = "F54230"\nfile = 1\nkey = "00112233445566778899aabbccddeeff"\n'
+)
+
+
+def test_fido_config_loads_with_the_pcsc_backend(tmp_path):
+    config = load_config(write_config(tmp_path, CARD + '[fido]\nrp_id = "till.example.org"\n'))
+    assert config.fido is not None and config.fido.rp_id == "till.example.org"
+
+
+@pytest.mark.parametrize("body", [
+    '[fido]\nrp_id = "till.example.org"\n',    # no pcsc card backend
+    CARD + '[fido]\nrp_id = ""\n',             # empty
+    CARD + '[fido]\nrp_id = "Till.Example"\n',  # not lowercase
+    CARD + '[fido]\nrp_id = "has space"\n',    # not a host name
+    CARD + "[fido]\nextra = true\n",           # rp_id missing / unknown key
+])
+def test_bad_fido_config_is_refused(tmp_path, body):
+    with pytest.raises(ConfigError):
+        load_config(write_config(tmp_path, body))
+
+
 def test_defaults_are_the_ones_in_the_spec(tmp_path):
     config = load_config(write_config(tmp_path, ""))
     assert (config.language, config.db_path) == ("sl", "/var/lib/till/till.db")

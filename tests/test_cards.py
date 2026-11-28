@@ -166,7 +166,7 @@ def test_acceptance_10_an_unplugged_card_reader_works_again_after_replug(bench: 
 def test_writing_waits_for_a_card_and_does_not_read_it_as_a_tap(bench: Bench):
     card = SimCard()
     threading.Timer(10 * FAST, bench.port.put, [card]).start()
-    assert bench.reader.write(ANA, timeout_seconds=3) is None  # a new card held no id
+    assert bench.reader.write(ANA, timeout_seconds=3).previous is None  # a new card held no id
     assert read_card(Desfire(card.transceive), SETTINGS) == ANA
     time.sleep(10 * FAST)
     assert bench.tags == []  # still on the reader: not a login
@@ -177,7 +177,7 @@ def test_writing_takes_the_card_that_already_lies_on_the_reader(bench: Bench):
     bench.port.put(card)
     wait_for(lambda: bench.tags == [ANA])
     other = str(uuid.uuid4())
-    assert bench.reader.write(other, timeout_seconds=3) == ANA  # what the card held before
+    assert bench.reader.write(other, timeout_seconds=3).previous == ANA  # what the card held before
     assert read_card(Desfire(card.transceive), SETTINGS) == other
 
 
@@ -385,6 +385,126 @@ def test_rewriting_a_card_removes_what_it_was_before(client, make_account, tags:
     bind(client, tags, bor, "Spare")
     with db.read() as conn:
         assert conn.execute("SELECT count(*) FROM events WHERE type = 'card_removed'").fetchone()[0] == 1
+
+
+def test_enrolling_a_fido_key_stores_its_verification_material(client, make_account, tags: FakeTags, db):
+    ana = make_account("ana")
+    tags.fido = ("Y3JlZA", "cHVibGljLWtleQ")  # base64url credential id and public key
+    bind(client, tags, ana, "My key")
+    with db.read() as conn:
+        row = conn.execute(
+            "SELECT fido_credential_id, fido_public_key FROM cards WHERE account_id = ?",
+            (ana.account_id,),
+        ).fetchone()
+    assert (row["fido_credential_id"], row["fido_public_key"]) == ("Y3JlZA", "cHVibGljLWtleQ")
+
+
+def test_a_key_pin_is_asked_for_then_forwarded(client, make_account, tags: FakeTags):
+    from till.fido.tag import FidoError
+
+    ana = make_account("ana")
+    path = f"/api/accounts/{ana.account_id}/card"
+    tags.outcome = FidoError("fido_pin_required", "the key needs its PIN")
+    assert client.post(path, json={"name": "Key"}, headers=ana.auth).json()["error"] == "fido_pin_required"
+    assert tags.key_pins[-1] is None  # the first try carries no key PIN
+    tags.outcome = None
+    assert client.post(path, json={"name": "Key", "key_pin": "1234"}, headers=ana.auth).status_code == 200
+    assert tags.key_pins[-1] == "1234"  # the retry forwards the PIN the member typed
+
+
+def test_a_fido_key_is_read_when_the_token_is_not_a_desfire_card():
+    from fido_sim import FakeCtap2
+    from till.fido.tag import FidoSettings, stored_credential, write_fido
+
+    fido = FidoSettings(rp_id="till.test")
+    card_id = "0190a8c0-7e2b-7c3d-9f10-2a5b6c7d8e9f"
+    ctap = FakeCtap2()
+    write = write_fido(ctap, fido, card_id)
+    credential = stored_credential(write.fido_credential_id, write.fido_public_key)
+    tags: list = []
+    reader, loop = _fido_reader(ctap, fido, lambda cid: credential, tags=tags.append)
+    try:
+        wait_for(lambda: tags == [card_id])  # DESFire declines, FIDO reads and verifies
+    finally:
+        loop.run_until_complete(reader.stop())
+        loop.close()
+
+
+def test_a_fido_key_is_enrolled_when_the_token_is_not_a_desfire_card():
+    from fido_sim import FakeCtap2
+    from till.fido.tag import FidoSettings
+
+    fido = FidoSettings(rp_id="till.test")
+    ctap = FakeCtap2()
+    reader, loop = _fido_reader(ctap, fido, lambda cid: None)
+    try:
+        wait_for(lambda: reader.state == "ok")
+        written = reader.write("0190a8c0-7e2b-7c3d-9f10-2a5b6c7d8e9f", timeout_seconds=3)
+        assert written.fido_credential_id and written.fido_public_key
+    finally:
+        loop.run_until_complete(reader.stop())
+        loop.close()
+
+
+def test_a_dual_interface_token_is_enrolled_as_a_key_not_a_card():
+    """A token that also answers as a DESFire card is still used as a FIDO2 key."""
+    from fido_sim import FakeCtap2
+    from till.fido.tag import FidoSettings
+
+    fido = FidoSettings(rp_id="till.test")
+    ctap = FakeCtap2()
+    port = FakePort()
+    port.put(SimCard())  # a real DESFire card: is_desfire() would say yes
+    reader = PcscTagReader(
+        lambda: port, SETTINGS, fido=fido, open_ctap=lambda _conn: ctap,
+        poll_seconds=FAST, retry_seconds=FAST,
+    )
+    reader.on_tag(lambda _c: None)
+    reader.fido_credentials(lambda cid: None)
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(reader.start(None, lambda: None))
+    try:
+        wait_for(lambda: reader.state == "ok")
+        written = reader.write("0190a8c0-7e2b-7c3d-9f10-2a5b6c7d8e9f", timeout_seconds=3)
+        assert written.fido_public_key is not None  # the FIDO path ran, not write_card
+        # the DESFire side was left alone: it still has no application of ours
+        with pytest.raises(TagError):
+            read_card(Desfire(port.card.transceive), SETTINGS)
+    finally:
+        loop.run_until_complete(reader.stop())
+        loop.close()
+
+
+class _NotDesfirePort:
+    """A reader with a token that is not a DESFire card (every answer is 6A82)."""
+
+    gone = False
+
+    def card_present(self) -> bool:
+        return not self.gone
+
+    def connect(self) -> "_NotDesfirePort":
+        return self
+
+    def transceive(self, apdu: bytes) -> bytes:
+        return b"\x6a\x82"  # not a DESFire answer (does not end in 91 SW)
+
+    def close(self) -> None:
+        pass
+
+
+def _fido_reader(ctap, fido, lookup, tags=lambda _c: None):
+    port = _NotDesfirePort()
+    reader = PcscTagReader(
+        lambda: port, SETTINGS, fido=fido, open_ctap=lambda _conn: ctap,
+        poll_seconds=FAST, retry_seconds=FAST,
+    )
+    reader.on_tag(tags)
+    reader.fido_credentials(lookup)
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(reader.start(None, lambda: None))
+    wait_for(lambda: reader.state == "ok")
+    return reader, loop
 
 
 def test_the_ui_learns_that_this_till_writes_cards(client: TestClient):

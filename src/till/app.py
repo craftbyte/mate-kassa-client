@@ -50,6 +50,8 @@ def create_app(
     tags = next((reader for reader in readers if hasattr(reader, "on_tag")), None)
     if tags is not None:
         tags.on_tag(scans.handle_tag)
+        if hasattr(tags, "fido_credentials"):
+            tags.fido_credentials(scans.fido_credentials)
     services = api.Services(
         config=config,
         db=db,

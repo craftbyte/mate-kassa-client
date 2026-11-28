@@ -235,8 +235,8 @@ def test_a_card_left_inside_a_command_is_read_all_the_same():
 
 def test_writing_returns_the_id_the_card_held_before():
     sim = SimCard()
-    assert write_card(Desfire(sim.transceive), SETTINGS, ANA) is None  # a new card held none
-    assert write_card(Desfire(sim.transceive), SETTINGS, BOR) == ANA
+    assert write_card(Desfire(sim.transceive), SETTINGS, ANA).previous is None  # a new card held none
+    assert write_card(Desfire(sim.transceive), SETTINGS, BOR).previous == ANA
     assert read_card(Desfire(sim.transceive), SETTINGS) == BOR
 
 
@@ -324,7 +324,7 @@ def test_an_ev1_card_is_written_and_read_with_authenticate_aes(master_key_type):
     master = bytes(range(1, 25)) if master_key_type == "3tdea" else bytes(16)
     sim = SimCard(generation="ev1", master_key=master, master_key_type=master_key_type, free_create=False)
     settings = TagSettings(aid=AID, file_no=1, key=KEY, cmk_providers=(lambda uid: master,))
-    assert write_card(Desfire(sim.transceive), settings, ANA) is None
+    assert write_card(Desfire(sim.transceive), settings, ANA).previous is None
     assert 0x71 not in sim.commands and 0xAA in sim.commands
     application = sim.applications[AID]
     assert application.keys == [settings.card_key(sim.uid, n) for n in range(3)]
@@ -333,7 +333,7 @@ def test_an_ev1_card_is_written_and_read_with_authenticate_aes(master_key_type):
     sim.commands.clear()
     assert read_card(Desfire(sim.transceive), settings) == ANA
     assert sim.commands == [0x5A, 0x60, 0xAF, 0xAF, 0x5A, 0xAA, 0xAF, 0xBD]
-    assert write_card(Desfire(sim.transceive), settings, BOR) == ANA
+    assert write_card(Desfire(sim.transceive), settings, BOR).previous == ANA
     assert read_card(Desfire(sim.transceive), settings) == BOR
 
 

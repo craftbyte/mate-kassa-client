@@ -178,6 +178,13 @@
   "card.name": "Name this card",
   "card.name_rule": "Such as: blue card, keyring. An admin sees the name.",
   "error.invalid_card_name": "A card name is 1 to 40 characters.",
+  "card.key_pin": "Enter the security key's PIN",
+  "card.key_pin_rule": "Your key needs its PIN to store the credential. Then hold it again.",
+  "error.fido_pin_required": "This security key needs its PIN. Enter it and hold the key again.",
+  "error.fido_pin_wrong": "The security key's PIN was wrong.",
+  "error.fido_pin_blocked": "The security key is locked after too many wrong PINs.",
+  "error.fido_pin_unset": "This security key has no PIN set; set one on the key first.",
+  "error.fido_failed": "The security key could not store the credential. Try again.",
   "event.card_added": "Card added: {name}",
   "event.card_removed": "Card removed"
 }

@@ -69,11 +69,20 @@ def projection_state(db: Database) -> dict[str, Any]:
             row["id"]: json.loads(row["payload"])["pin_hash"]
             for row in conn.execute("SELECT id, payload FROM events WHERE type = 'pin_set'")
         }
-        cards = [
-            dict(row) | {"removed": bool(row["removed"])}
-            for row in conn.execute("SELECT card_id, account_id, name, removed FROM cards ORDER BY 1")
-        ]
+        cards = [_card(row) for row in conn.execute(
+            "SELECT card_id, account_id, name, removed, fido_credential_id, fido_public_key "
+            "FROM cards ORDER BY 1"
+        )]
     return {"accounts": accounts, "voided": voided, "stored_pin_hashes": pins, "cards": cards}
+
+
+def _card(row: Any) -> dict[str, Any]:
+    card = {"card_id": row["card_id"], "account_id": row["account_id"],
+            "name": row["name"], "removed": bool(row["removed"])}
+    if row["fido_credential_id"] is not None:  # a FIDO2 key; a DESFire card has none
+        card["fido_credential_id"] = row["fido_credential_id"]
+        card["fido_public_key"] = row["fido_public_key"]
+    return card
 
 
 def event_count(db: Database) -> int:
@@ -102,9 +111,12 @@ class FakeTags:
 
     def __init__(self) -> None:
         self.written: list[str] = []
+        self.key_pins: list[str | None] = []
         self.outcome: Exception | None = None
         self.cancelled = 0
         self.previous: str | None = None
+        self.fido: tuple[str, str] | None = None  # (credential_id, public_key), base64url
+        self.needs_key_pin = False  # a FIDO2 key that asks for its PIN until one is given
         self._callback = None
         self._release = threading.Event()
         self._release.set()
@@ -127,12 +139,22 @@ class FakeTags:
     def release(self) -> None:
         self._release.set()
 
-    def write(self, card_id: str, timeout_seconds: float) -> str | None:
+    def write(self, card_id: str, timeout_seconds: float, key_pin: str | None = None):
+        from till.cards import CardWrite
+
         self._release.wait(30)
+        self.key_pins.append(key_pin)
+        if self.needs_key_pin and key_pin is None:
+            from till.fido.tag import FidoError
+
+            raise FidoError("fido_pin_required", "the key needs its PIN")
         if self.outcome is not None:
             raise self.outcome
         self.written.append(card_id)
-        return self.previous
+        fido_id, fido_key = self.fido or (None, None)
+        return CardWrite(
+            previous=self.previous, fido_credential_id=fido_id, fido_public_key=fido_key
+        )
 
     def cancel_write(self) -> None:
         from till.desfire.tag import TagError

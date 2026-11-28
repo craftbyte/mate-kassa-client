@@ -150,8 +150,10 @@ function writeCard() {
   })
 }
 
+const KEY_PIN = /^.{4,}$/ // a FIDO2 key PIN is at least 4 characters
+
 /** "Hold the card to the reader": the backend answers when the card is written, or after 20 seconds. */
-function waitForCard(account, name, pin) {
+function waitForCard(account, name, pin, keyPin = null) {
   const token = app.session.token
   const path = `/api/accounts/${account.account_id}/card`
   let open = true
@@ -168,13 +170,33 @@ function waitForCard(account, name, pin) {
     h('footer', {}, button('card-cancel', t('cancel'), cancel)),
   )
   show({ name: 'card', el })
-  api.post(path, { name, current_pin: pin ?? undefined }, token).then(
+  api.post(path, { name, current_pin: pin ?? undefined, key_pin: keyPin ?? undefined }, token).then(
     () => open && finished(account, t('card.written', { card: name })),
     (refused) => {
       if (!open) return
+      // A security key that needs its own PIN to store a credential: ask, then try again.
+      if (refused.code === 'fido_pin_required' || refused.code === 'fido_pin_wrong') {
+        return askKeyPin(account, name, pin, refused.code === 'fido_pin_wrong')
+      }
       tone('error')
       showManage()
       notice(errorText(refused.code), { error: true })
     },
   )
+}
+
+/** Ask for the security key's own PIN, then hold the key again to store the credential. */
+function askKeyPin(account, name, pin, wasWrong) {
+  showNameEntry({
+    screen: 'keypin',
+    title: t('card.key_pin'),
+    rule: t('card.key_pin_rule'),
+    error: wasWrong ? errorText('fido_pin_wrong') : null,
+    pattern: KEY_PIN,
+    maxLength: 63,
+    okLabel: t('next'),
+    onCancel: showManage,
+    idle: sessionIdle(),
+    onOk: (keyPin) => waitForCard(account, name, pin, keyPin), // not trimmed: a PIN is literal
+  })
 }

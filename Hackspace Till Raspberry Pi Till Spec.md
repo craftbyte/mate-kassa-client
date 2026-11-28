@@ -325,6 +325,15 @@ A third card backend, `pcsc`, lets the till talk to MIFARE DESFire EV3 cards its
 - The till stores the card ids it wrote and the names given to them, as events. It never stores a card's UID, and logs nothing read from a card.
 - If the reader is missing, retry every 2 seconds and report it as offline.
 
+#### Member keys (FIDO2)
+
+With a `[fido]` table the same PC/SC reader also accepts FIDO2 security keys as member credentials, alongside DESFire cards. A token is auto-detected: a FIDO2 key is tried first (so a key that also emulates a DESFire card is used as a key), and a token with no FIDO applet is handled as a DESFire card as above.
+
+- A key carries the card id as a resident (discoverable) credential whose user handle is the id, under the configured `rp_id`. Account pairing and revocation are the same `card_added`/`card_removed` events; a tap opens the account without the PIN.
+- Reading uses no user verification: the till asks for an assertion under `rp_id`, reads the user handle, and verifies the assertion signature against the credential's public key. That public key, and the credential id, are captured at enrollment and carried in the `card_added` event (its `fido_public_key` and `fido_credential_id`, base64url), so every synced till can verify. A key that does not verify, or whose card is unknown or removed, opens nothing.
+- Enrolling creates a resident credential with a new card id, through the same "Write card" flow. User verification is used only when the key refuses to store a resident credential without it; then the till asks for the key's own PIN and the member holds the key again.
+- `rp_id` is the `[fido]` table of the config, the same on every till. FIDO2 work uses the `fido2` library, installed only when `[fido]` is set.
+
 ## 5. Screens and flows
 
 The happy path is scan, tap your card, done. Items go into the cart. The member then taps their card, or taps Pay and picks their username, and enters a PIN if the account has one. Only cash sales, top-ups and later voids ask for confirmation.

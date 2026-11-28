@@ -37,6 +37,12 @@ terminator = "enter"
 # emk_master_keys = []                  # for emk: 3K3DES site master keys, 48 hex digits each
 # aes_cmks = []                         # for aes: static AES-128 master keys, 32 hex digits each
 
+# Member keys on FIDO2 security keys, also only with [card] backend = "pcsc".
+# The card id lives in a resident credential; reads never ask for user
+# verification, enrolling asks for the key's PIN only when the key demands it.
+# [fido]
+# rp_id = "till.example.org"            # the relying-party id the credential is stored under
+
 [pin]
 argon2_memory_kib  = 65536
 argon2_passes      = 3

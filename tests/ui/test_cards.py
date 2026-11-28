@@ -120,6 +120,23 @@ def test_a_write_that_fails_says_why_on_manage(ui: Ui, till: Till):
     ui.see("notice-text", "No card was held to the reader.")
 
 
+def test_a_fido_key_that_needs_its_pin_asks_then_writes(ui: Ui, till: Till):
+    bob = till.account("bob")
+    till.tags.needs_key_pin = True  # the first write asks for the key's PIN
+    till.tags.fido = ("Y3JlZA", "cHVibGljLWtleQ")
+    ui.tap("account", "pick-bob", "account-manage", "manage-card")
+    ui.type("k1")
+    ui.tap("name-ok")
+    ui.on("keypin")
+    ui.see_part("screen-keypin", "security key")
+    ui.type("abcd")  # the key's own PIN (at least 4 characters)
+    ui.tap("name-ok")
+    ui.on("account")
+    ui.see("notice-text", "Card k1 written")
+    assert till.tags.key_pins == [None, "abcd"]  # no PIN first, then the one typed
+    assert [event["account_id"] for event in till.events("card_added")] == [bob["account_id"]]
+
+
 @pytest.mark.till(card="sim")
 def test_a_till_without_a_pcsc_reader_shows_no_card_button(ui: Ui, till: Till):
     till.account("bob")

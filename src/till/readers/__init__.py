@@ -11,7 +11,7 @@ and writes member cards itself (`till.readers.pcsc_backend`).
 """
 
 from collections.abc import Awaitable, Callable
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from till.config import Config, ConfigError, ReaderConfig
 
@@ -70,12 +70,29 @@ def _build_pcsc(config: Config) -> Reader:
             )
         ),
     )
+    fido, open_ctap = _build_fido(config)
     try:
-        return pcsc_backend.PcscTagReader(pcsc_backend.open_port(config.card.device), settings)
+        return pcsc_backend.PcscTagReader(
+            pcsc_backend.open_port(config.card.device), settings, fido, open_ctap
+        )
     except ImportError:
         raise ConfigError(
             "[card] backend pcsc is not installed: run uv sync --extra pcsc"
         ) from None
+
+
+def _build_fido(config: Config) -> tuple[Any, Any]:
+    """FIDO2 member keys, when a [fido] table turned them on; else (None, None)."""
+    if config.fido is None:
+        return None, None
+    from till.fido import pcsc
+    from till.fido.tag import FidoSettings
+
+    try:
+        pcsc.require()  # fail at config time, not on the reader thread, if fido2 is missing
+    except ImportError:
+        raise ConfigError("[fido] member keys are not installed: run uv sync --extra fido") from None
+    return FidoSettings(rp_id=config.fido.rp_id), pcsc.open_ctap
 
 
 def _build(source: Source, config: ReaderConfig, where: str) -> Reader:

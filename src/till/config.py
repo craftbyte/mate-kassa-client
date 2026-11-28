@@ -61,6 +61,13 @@ class DesfireConfig:
 
 
 @dataclass(frozen=True)
+class FidoConfig:
+    """Member keys the `pcsc` card backend reads and enrolls over FIDO2 (spec 4.4)."""
+
+    rp_id: str  # the relying-party id whose resident credential carries the card id
+
+
+@dataclass(frozen=True)
 class PinConfig:
     argon2_memory_kib: int = 65536
     argon2_passes: int = 3
@@ -108,6 +115,7 @@ class Config:
     barcode: ReaderConfig = ReaderConfig(backend="evdev")
     card: ReaderConfig = ReaderConfig(backend="evdev")
     desfire: DesfireConfig | None = None  # required by the pcsc card backend
+    fido: FidoConfig | None = None  # member keys, only with the pcsc card backend
     pin: PinConfig = PinConfig()
     ui: UiConfig = UiConfig()
     sync: SyncConfig = SyncConfig()
@@ -122,6 +130,7 @@ _SECTIONS = {
     "barcode": (ReaderConfig, ("evdev", "serial", "sim")),
     "card": (ReaderConfig, ("pcsc", "evdev", "sim", "none")),
     "desfire": (DesfireConfig, None),
+    "fido": (FidoConfig, None),
     "pin": (PinConfig, None),
     "ui": (UiConfig, None),
     "sync": (SyncConfig, None),
@@ -158,6 +167,7 @@ def load_config(path: Path | str) -> Config:
     if config.language not in ("sl", "en"):
         raise ConfigError("language must be sl or en")
     _check_desfire(config)
+    _check_fido(config)
     if not _is_loopback(config.host):
         raise ConfigError("host must be a loopback address such as 127.0.0.1 (spec 3.5)")
     return config
@@ -192,6 +202,24 @@ def _check_desfire(config: Config) -> None:
         )
     except (ValueError, TypeError) as exc:
         raise ConfigError(f"[desfire] {exc}") from None
+
+
+def _check_fido(config: Config) -> None:
+    fido = config.fido
+    if fido is None:
+        return
+    if config.card.backend != "pcsc":
+        raise ConfigError("[fido] member keys need the pcsc card backend")
+    rp_id = fido.rp_id
+    if not isinstance(rp_id, str) or not _is_rp_id(rp_id):
+        raise ConfigError("[fido] rp_id must be a host name such as till.example.org")
+
+
+def _is_rp_id(value: str) -> bool:
+    """A relying-party id: a host name, as WebAuthn requires (lowercase, 1 to 253 chars)."""
+    if not 1 <= len(value) <= 253 or value != value.lower():
+        return False
+    return all(part and all(c.isalnum() or c == "-" for c in part) for part in value.split("."))
 
 
 def _is_hex(value: object, size: int) -> bool:

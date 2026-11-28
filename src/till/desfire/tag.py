@@ -28,8 +28,9 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from till.cards import CardWrite
 from till.desfire import cmk, crypto
-from till.desfire.card import PICC_AID, Desfire, DesfireError
+from till.desfire.card import PICC_AID, Desfire, DesfireError, NotDesfire
 
 KEY_MASTER, KEY_READ, KEY_WRITE = 0, 1, 2
 NUMBER_OF_KEYS = 3
@@ -84,7 +85,19 @@ def read_card(card: Desfire, settings: TagSettings) -> str:
     return str(uuid.UUID(bytes=data))
 
 
-def write_card(card: Desfire, settings: TagSettings, card_id: str) -> str | None:
+def is_desfire(card: Desfire) -> bool:
+    """Whether the token on the reader speaks DESFire at all (its GetVersion answers)."""
+    try:
+        card.start()
+        card.get_version_uid()
+    except NotDesfire:
+        return False
+    except DesfireError:
+        return True  # a DESFire card that answered GetVersion with some other fault
+    return True
+
+
+def write_card(card: Desfire, settings: TagSettings, card_id: str) -> CardWrite:
     """Give the card the id `card_id`: set it up if needed, write, read back.
 
     Returns the id the card held before, or None for a card that held none.
@@ -125,7 +138,7 @@ def write_card(card: Desfire, settings: TagSettings, card_id: str) -> str | None
             raise TagError("card_failed", "the card did not keep what was written")
     except DesfireError as error:
         raise TagError("card_failed", str(error)) from None
-    return str(uuid.UUID(bytes=before)) if any(before) else None
+    return CardWrite(previous=str(uuid.UUID(bytes=before)) if any(before) else None)
 
 
 def _create_application(card: Desfire, settings: TagSettings, uid: bytes) -> None:

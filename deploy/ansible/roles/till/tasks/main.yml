@@ -41,6 +41,12 @@
   no_log: true
   when: till_card_backend == 'pcsc'
 
+- name: Stop when FIDO2 member keys are set without the pcsc card backend
+  ansible.builtin.assert:
+    that: till_card_backend == 'pcsc'
+    fail_msg: "till_fido_rp_id needs till_card_backend: pcsc (member keys use the PC/SC reader)."
+  when: till_fido_rp_id | length > 0
+
 - name: Stop when the emk CMK provider has no usable master keys
   ansible.builtin.assert:
     that:
@@ -317,6 +323,7 @@
   ansible.builtin.command: >-
     uv sync --locked --no-dev --extra evdev --extra serial
     {{ '--extra pcsc' if till_card_backend == 'pcsc' else '' }}
+    {{ '--extra fido' if till_fido_rp_id else '' }}
   args:
     chdir: /opt/till
   environment:

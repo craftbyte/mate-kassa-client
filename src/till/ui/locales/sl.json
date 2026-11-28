@@ -178,6 +178,13 @@
   "card.name": "Poimenuj kartico",
   "card.name_rule": "Na primer: modra kartica, obesek. Ime vidi skrbnik.",
   "error.invalid_card_name": "Ime kartice ima 1 do 40 znakov.",
+  "card.key_pin": "Vnesi PIN varnostnega ključa",
+  "card.key_pin_rule": "Ključ potrebuje svoj PIN za shranjevanje poverilnice. Nato ga znova prisloni.",
+  "error.fido_pin_required": "Ta varnostni ključ potrebuje svoj PIN. Vnesi ga in znova prisloni ključ.",
+  "error.fido_pin_wrong": "PIN varnostnega ključa je bil napačen.",
+  "error.fido_pin_blocked": "Varnostni ključ je zaklenjen po preveč napačnih PIN-ih.",
+  "error.fido_pin_unset": "Ta varnostni ključ nima nastavljenega PIN-a; najprej ga nastavi na ključu.",
+  "error.fido_failed": "Varnostni ključ ni mogel shraniti poverilnice. Poskusi znova.",
   "event.card_added": "Kartica dodana: {name}",
   "event.card_removed": "Kartica odstranjena"
 }
