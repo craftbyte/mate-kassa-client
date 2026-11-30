@@ -130,6 +130,7 @@ def test_a_fido_key_that_needs_its_pin_asks_then_writes(ui: Ui, till: Till):
     ui.on("keypin")
     ui.see_part("screen-keypin", "security key")
     ui.type("abcd")  # the key's own PIN (at least 4 characters)
+    ui.see("name-field", "••••")  # a secret: shown masked, not the literal PIN
     ui.tap("name-ok")
     ui.on("account")
     ui.see("notice-text", "Card k1 written")

@@ -364,13 +364,18 @@ def test_a_card_removed_by_an_admin_stops_working_after_the_pull(client, make_ac
     assert sorted(cards(db)) == [(ana.account_id, "Kept", 0), (ana.account_id, "Lost", 1)]
 
 
-def test_a_removal_that_arrives_before_the_card_still_holds(client, make_account, tags, db):
+def test_the_newest_of_add_and_remove_decides_whether_a_card_opens(client, make_account, tags, db):
+    """Last-writer-wins by id: a card_added newer than a card_removed revives the card."""
     ana = make_account("ana")
     card_id = str(uuid.uuid4())
+    # A removal older (smaller id) than the add: the add is the newest event, so the card works.
     removal = foreign_event("card_removed", ana.account_id, payload={"card_id": card_id}, device_id="server")
     added = foreign_event("card_added", ana.account_id, payload={"card_id": card_id, "name": "Late"})
-    syncstore.apply_pulled_page(db, [removal])
-    syncstore.apply_pulled_page(db, [added])
+    syncstore.apply_pulled_page(db, [removal, added])
+    assert tap(client, tags, card_id)["account_id"] == ana.account_id
+    # A newer removal (greater id) then removes it again.
+    later = foreign_event("card_removed", ana.account_id, payload={"card_id": card_id}, device_id="server")
+    syncstore.apply_pulled_page(db, [later])
     assert tap(client, tags, card_id) == UNKNOWN
 
 
@@ -423,6 +428,16 @@ def test_enrolling_a_swisspass_binds_its_own_medium_id(client, make_account, tag
         ).fetchone()
     assert row["card_id"] == tags.carries_id  # not the random id the till offered
     assert row["fido_public_key"] is None  # a plain card_added: nothing stored
+
+
+def test_a_swisspass_moves_to_the_account_it_was_last_enrolled_to(client, make_account, tags: FakeTags):
+    """Its MediumID is fixed, so re-enrolling to another account must move it (last writer wins)."""
+    ana, bor = make_account("ana"), make_account("bor")
+    tags.carries_id = "00010203-0405-0607-0809-0a0b0c0d0e0f"
+    bind(client, tags, ana, "Shared pass")
+    assert tap(client, tags, tags.carries_id)["account_id"] == ana.account_id
+    bind(client, tags, bor, "Now bor's")  # the same MediumID, a new account
+    assert tap(client, tags, tags.carries_id)["account_id"] == bor.account_id
 
 
 def test_a_cloned_swisspass_id_on_another_carrier_opens_nothing(client, make_account, tags: FakeTags):

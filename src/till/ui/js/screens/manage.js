@@ -194,6 +194,7 @@ function askKeyPin(account, name, pin, wasWrong) {
     error: wasWrong ? errorText('fido_pin_wrong') : null,
     pattern: KEY_PIN,
     maxLength: 63,
+    mask: true, // a key PIN is a secret: show bullets, keep it out of the page
     okLabel: t('next'),
     onCancel: showManage,
     idle: sessionIdle(),

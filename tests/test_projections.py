@@ -144,6 +144,31 @@ def test_card_type_is_kept_from_the_event_or_inferred_for_legacy_events(db: Data
     }
 
 
+def test_a_card_added_after_its_removal_is_active_again(db: Database):
+    """Re-adding a deleted card revives it (a SwissPass keeps the same MediumID)."""
+    ana = uuid7()
+    syncstore.apply_pulled_page(db, [created(ana, "ana")])
+    big = lambda n: f"01930001-0000-7000-8000-{n:012d}"
+
+    def removed(card: str, *steps) -> bool:
+        events = [
+            {**foreign_event(kind, ana, payload={"card_id": card} | ({"name": "C"} if kind == "card_added" else {})),
+             "id": eid}
+            for kind, eid in steps
+        ]
+        syncstore.apply_pulled_page(db, events)
+        with db.read() as conn:
+            (flag,) = conn.execute("SELECT removed FROM cards WHERE card_id = ?", (card,)).fetchone()
+        return bool(flag)
+
+    revived = "0c000000-0000-4000-8000-0000000000aa"
+    stale = "0c000000-0000-4000-8000-0000000000bb"
+    # add -> remove -> add again: newest event is an add, so the card is active.
+    assert not removed(revived, ("card_added", big(1)), ("card_removed", big(2)), ("card_added", big(3)))
+    # A removal newer than every add removes it; a stale add (id below the removal) cannot revive it.
+    assert removed(stale, ("card_added", big(12)), ("card_removed", big(13)), ("card_added", big(11)))
+
+
 def test_rebuild_restores_projections_that_were_lost(db: Database):
     ana = uuid7()
     first = topup(ana, 500)
