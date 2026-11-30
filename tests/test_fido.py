@@ -134,6 +134,34 @@ def test_open_ctap_is_none_when_the_token_has_no_fido_applet():
     assert open_ctap(_FakeConnection(b"\x6a\x82")) is None  # applet not found
 
 
+class _RecordingConnection:
+    """A till Connection that records every APDU and answers SELECT with FIDO_2_0."""
+
+    def __init__(self) -> None:
+        self.apdus: list[bytes] = []
+
+    def transceive(self, apdu: bytes) -> bytes:
+        self.apdus.append(bytes(apdu))
+        return b"FIDO_2_0\x90\x00" if apdu[1] == 0xA4 else b"\x90\x00"
+
+    def close(self) -> None:
+        pass
+
+
+def test_the_handoff_selects_the_applet_without_a_getinfo_round_trip():
+    from fido2.ctap2 import Ctap2
+
+    from till.fido.pcsc import open_ctap
+
+    connection = _RecordingConnection()
+    ctap = open_ctap(connection)
+    assert isinstance(ctap, Ctap2)
+    # Only the FIDO applet SELECT (INS A4) is sent; no authenticatorGetInfo, which
+    # would be an NFCCTAP_MSG (CLA 80, INS 10). Two getInfo calls per tap were the cost.
+    assert len(connection.apdus) == 1
+    assert connection.apdus[0][1] == 0xA4
+
+
 @pytest.mark.parametrize(("code", "expected"), [
     (CtapError.ERR.PUAT_REQUIRED, "fido_pin_required"),
     (CtapError.ERR.OPERATION_DENIED, "fido_pin_required"),
