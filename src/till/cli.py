@@ -86,11 +86,12 @@ def _card(config: Config, write: str | None) -> int:
     try:
         print("Hold a card to the reader.")
         deadline = time.monotonic() + CARD_WAIT_SECONDS
-        while not port.card_present():
-            if time.monotonic() > deadline:
-                print("No card.")
-                return 1
-            time.sleep(0.2)
+        present = False
+        while not present and time.monotonic() < deadline:
+            present = port.wait(deadline - time.monotonic())  # blocks until a card or the timeout
+        if not present:
+            print("No card.")
+            return 1
         connection = port.connect()
         try:
             card = Desfire(connection.transceive)

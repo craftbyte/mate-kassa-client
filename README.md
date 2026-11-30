@@ -180,6 +180,10 @@ written from the account's Manage screen ("Write card"): the member names the
 card, enters the current PIN when the account has one, and holds the card to
 the reader.
 
+With this backend the scanner no longer opens accounts by username: a member
+taps a card instead, so the lookup (4.3) resolves only products, and a username
+printed as a barcode is treated as unknown rather than opening that account.
+
 A lost card is removed in the server's admin UI, on the account's page, where
 each card is listed with its name. That writes a `card_removed` event, and
 every till stops accepting the card with its next sync. Until a till has

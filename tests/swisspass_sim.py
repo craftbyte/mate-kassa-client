@@ -8,6 +8,7 @@ genuine path runs without a real card. No card data here is real.
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -98,10 +99,15 @@ class FakePort:
         self.connection = connection
         self.gone = False
 
-    def card_present(self) -> bool:
+    def wait(self, timeout_seconds: float) -> bool:
+        # Ticks fast rather than truly blocking; good enough for reader-level tests.
         if self.gone:
             raise OSError("reader unplugged")
+        time.sleep(min(timeout_seconds, 0.005))
         return self.connection is not None
+
+    def cancel(self) -> None:
+        pass
 
     def connect(self) -> FakeConnection:
         if self.connection is None:

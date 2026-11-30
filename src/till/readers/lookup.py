@@ -21,21 +21,33 @@ class ScanResult:
 Lookup = Callable[[Database, str], ScanResult]
 
 
-def lookup(db: Database, text: str) -> ScanResult:
-    """Sort a string into product barcode, username or unknown.
+def make_lookup(usernames: bool = True) -> Lookup:
+    """Build the reader lookup of spec 4.3: a string is a product barcode, a
+    username or unknown. The product is asked first, so a string that is both is
+    the product.
 
-    The product is asked first, so a string that is both is the product.
+    With `usernames` off, a scanned string never resolves to an account. The pcsc
+    card backend opens an account by a card tap, not by a typed username, so there
+    a username printed as a barcode must not open the member's account.
     """
-    with db.read() as conn:
-        product_id = queries.find_barcode(conn, text)
-        if product_id is not None:
-            return ScanResult(kind="barcode", text=text, product_id=product_id)
-        account = queries.find_account_by_shown_name(conn, text.strip().lower())
-    if account is not None:
-        return ScanResult(
-            kind="username",
-            text=account.shown_name,
-            account_id=account.account_id,
-            has_pin=account.has_pin,
-        )
-    return ScanResult(kind="unknown", text=text)
+
+    def lookup(db: Database, text: str) -> ScanResult:
+        with db.read() as conn:
+            product_id = queries.find_barcode(conn, text)
+            if product_id is not None:
+                return ScanResult(kind="barcode", text=text, product_id=product_id)
+            account = queries.find_account_by_shown_name(conn, text.strip().lower()) if usernames else None
+        if account is not None:
+            return ScanResult(
+                kind="username",
+                text=account.shown_name,
+                account_id=account.account_id,
+                has_pin=account.has_pin,
+            )
+        return ScanResult(kind="unknown", text=text)
+
+    return lookup
+
+
+# The default lookup, which resolves usernames; a non-pcsc card backend types them.
+lookup = make_lookup()

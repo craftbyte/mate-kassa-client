@@ -293,7 +293,7 @@ The scanner and the card reader each sit behind an interface with several backen
 The card reader is a second keyboard-mode device. It reads the username from a file on the member's DESFire card and types it, the way the scanner types a barcode. The till treats both devices alike: each delivers a plain string, and a username can arrive from either.
 
 - Read the card reader through evdev from its own fixed path, grabbed exclusively, with the same terminator handling as the scanner.
-- Lookup, the same for both devices, in this order: a product whose barcode equals the string; then a username equal to the string after trimming and lowercasing; else unknown.
+- Lookup, the same for both devices, in this order: a product whose barcode equals the string; then a username equal to the string after trimming and lowercasing; else unknown. The username step is skipped under the `pcsc` card backend (4.4): there a member opens an account by tapping a card, so a username printed as a barcode must not open it.
 - For the product step, if a 12-digit code misses, retry with a leading `0`. If a 13-digit code starting with `0` misses, retry without it.
 - The string is the username itself, with no prefix or wrapper. Usernames are matched against the shown names from 2.4.
 - A product wins when a string is both a barcode and a username. The till refuses to create a username that equals a catalogue barcode.
@@ -307,7 +307,7 @@ The card reader is a second keyboard-mode device. It reads the username from a f
 
 ### 4.4 Member cards over PC/SC
 
-A third card backend, `pcsc`, lets the till talk to MIFARE DESFire EV3 cards itself on any PC/SC reader. It replaces the keyboard-mode card reader of 4.3; the scanner and the lookup stay as they are.
+A third card backend, `pcsc`, lets the till talk to MIFARE DESFire EV3 cards itself on any PC/SC reader. It replaces the keyboard-mode card reader of 4.3. The scanner and the product lookup stay as they are, but the lookup no longer resolves usernames (4.3): a member opens an account by a card tap, so a username scanned as a barcode must not open it.
 
 - A card holds one application (`aid`) with 3 AES keys and one standard data file (`file`) of 16 bytes in full communication mode. The file holds the card id: a UUID as 16 raw bytes.
 - The card id is random and says nothing about the member. Which account it opens is a `card_added` event (2.3), and a `card_removed` event ends that (2.4). The card itself holds no account id.

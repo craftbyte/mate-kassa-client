@@ -21,7 +21,7 @@ from till.hub import Hub
 from till.ledger import Ledger
 from till.pin import PinChecker
 from till.readers import Reader, build_readers
-from till.readers.lookup import Lookup, lookup as default_lookup
+from till.readers.lookup import Lookup, make_lookup
 from till.scans import ScanPipeline
 from till.sessions import CardTickets, Sessions
 from till.sync import SyncWorker, build_sync_worker
@@ -42,8 +42,11 @@ def create_app(
     db.migrate()
     hub = Hub()
     tickets = CardTickets(clock)
+    # With the pcsc card backend a member opens an account by tapping a card, so a
+    # username scanned as a barcode must not open it (spec 4.3).
     scans = ScanPipeline(
-        db, hub, lookup or default_lookup, config.username_repeat_seconds, clock, tickets
+        db, hub, lookup or make_lookup(usernames=config.card.backend != "pcsc"),
+        config.username_repeat_seconds, clock, tickets,
     )
     readers = build_readers(config) if readers is None else readers
     # The PC/SC card reader hands over account ids, not strings, and can write cards.

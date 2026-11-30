@@ -15,7 +15,7 @@ from till.app import create_app
 from till.config import Config, ReaderConfig
 from till.db import Database
 from till.events import uuid7
-from till.readers.lookup import ScanResult, lookup
+from till.readers.lookup import ScanResult, lookup, make_lookup
 
 
 def add_account(db: Database, name: str, account_id: str | None = None) -> str:
@@ -47,6 +47,23 @@ def test_a_username_is_trimmed_and_lowercased(ready: Database):
     miha = add_account(ready, "miha")
     for text in ("miha", "MIHA", "  Miha "):
         assert lookup(ready, text) == ScanResult("username", "miha", account_id=miha, has_pin=False)
+
+
+def test_without_usernames_a_username_scan_is_unknown_but_products_still_resolve(ready: Database):
+    """The pcsc card backend opens accounts by a tap, so a scanned username must not."""
+    add_account(ready, "miha")
+    no_usernames = make_lookup(usernames=False)
+    assert no_usernames(ready, "miha") == ScanResult("unknown", "miha")
+    assert no_usernames(ready, "5901234123457").product_id == "cola-05"  # a product still scans
+
+
+def test_the_pcsc_card_backend_wires_a_lookup_that_refuses_usernames(config, sync, clock, ready):
+    add_account(ready, "miha")
+    pcsc = replace(config, card=ReaderConfig(backend="pcsc"))
+    app = create_app(pcsc, sync=sync, readers=[], clock=clock)
+    lookup = app.state.services.scans._lookup
+    assert lookup(ready, "miha").kind == "unknown"  # a username barcode opens nothing
+    assert lookup(ready, "5901234123457").kind == "barcode"  # products still scan
 
 
 def test_a_barcode_is_matched_exactly(ready: Database, load_catalogue):

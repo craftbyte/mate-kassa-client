@@ -33,6 +33,7 @@ class FakePort:
         self.gone = False
         self.connections = 0
         self.slip_after: int | None = None  # the connection breaks once, after that many commands
+        self._woken = threading.Event()
 
     def put(self, card: SimCard) -> None:
         self.card = card
@@ -42,10 +43,18 @@ class FakePort:
         if card is not None:
             card.leave_field()
 
-    def card_present(self) -> bool:
+    def wait(self, timeout_seconds: float) -> bool:
+        # Does not truly block: ticks fast so a test's put/take is seen at once.
+        if self.gone:
+            raise OSError("reader unplugged")
+        self._woken.wait(min(timeout_seconds, FAST))
+        self._woken.clear()
         if self.gone:
             raise OSError("reader unplugged")
         return self.card is not None
+
+    def cancel(self) -> None:
+        self._woken.set()
 
     def connect(self) -> "FakePort":
         if self.card is None:
@@ -522,8 +531,12 @@ class _NotDesfirePort:
 
     gone = False
 
-    def card_present(self) -> bool:
+    def wait(self, timeout_seconds: float) -> bool:
+        time.sleep(min(timeout_seconds, FAST))
         return not self.gone
+
+    def cancel(self) -> None:
+        pass
 
     def connect(self) -> "_NotDesfirePort":
         return self

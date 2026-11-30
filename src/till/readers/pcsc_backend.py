@@ -5,8 +5,10 @@ the reader is handled once: it is read and its card id handed on, or, while
 the Manage screen waits for one, written with a new card id. Nothing
 happens again until the card has left the reader.
 
-PC/SC is blocking, so the reader runs on its own thread. pyscard is imported
-only by `open_port`, and nothing read from a card is logged.
+PC/SC is blocking, so the reader runs on its own thread. Rather than poll, the
+thread blocks in `SCardGetStatusChange` until a card is inserted or removed; a
+write or a stop wakes it with `SCardCancel`. pyscard is imported only by
+`open_port`, and nothing read from a card is logged.
 """
 
 import asyncio
@@ -31,8 +33,14 @@ from till.readers import OnScan, OnState, ReaderState, Source
 
 log = logging.getLogger(__name__)
 
-POLL_SECONDS = 0.2
-RETRY_SECONDS = 2.0
+RETRY_READ_SECONDS = 0.2  # backoff between read attempts on a card whose connection broke
+RETRY_SECONDS = 2.0  # backoff before reopening a reader that went away
+# A card insert or removal wakes the blocking wait at once; a write or stop wakes
+# it through SCardCancel. This timeout is only a safety net: SCardCancel on
+# pcsc-lite does not latch, so a write that lands while the thread is mid-read
+# (not yet blocked) would otherwise wait here. Kept well under CARD_WAIT_SECONDS
+# so such a write is still served within its own timeout.
+IDLE_SECONDS = 1.0
 ATTEMPTS = 3  # per card on the reader, when the connection breaks while it is handled
 
 # Called on the reader's thread with the card id a card holds and the carrier it
@@ -56,7 +64,16 @@ class Connection(Protocol):
 class Port(Protocol):
     """One PC/SC reader. Every method raises OSError once the reader has gone."""
 
-    def card_present(self) -> bool: ...
+    def wait(self, timeout_seconds: float) -> bool:
+        """Block until the card state changes, `cancel` wakes us, or the timeout.
+
+        Returns whether a card is present now. This is the subscription that
+        replaces polling: while a card sits still, or none is there, the thread
+        sleeps inside here instead of asking again and again.
+        """
+
+    def cancel(self) -> None:
+        """Wake a thread blocked in `wait`, to serve a write or to stop. Must not raise."""
 
     def connect(self) -> Connection: ...
 
@@ -86,16 +103,18 @@ class PcscTagReader:
         fido: FidoSettings | None = None,
         open_ctap: OpenCtap | None = None,
         swisspass: SwisspassSettings | None = None,
-        poll_seconds: float = POLL_SECONDS,
+        poll_seconds: float = RETRY_READ_SECONDS,
         retry_seconds: float = RETRY_SECONDS,
+        idle_seconds: float = IDLE_SECONDS,
     ) -> None:
         self._open_port = open_port
         self._settings = settings
         self._fido = fido  # None: this reader does not do FIDO2 keys
         self._open_ctap = open_ctap
         self._swisspass = swisspass  # None: this reader does not do SwissPass cards
-        self._poll_seconds = poll_seconds
+        self._poll_seconds = poll_seconds  # backoff between retries of a broken read
         self._retry_seconds = retry_seconds
+        self._idle_seconds = idle_seconds
         self._state: ReaderState = "offline"
         self._on_state: OnState | None = None
         self._on_tag: OnTag | None = None
@@ -104,6 +123,7 @@ class PcscTagReader:
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._write: _Write | None = None
+        self._port: Port | None = None  # the open reader, so a write or stop can wake its wait
 
     @property
     def state(self) -> ReaderState:
@@ -127,9 +147,17 @@ class PcscTagReader:
     async def stop(self) -> None:
         self._stopping.set()
         self.cancel_write()
+        self._wake()  # break the blocking wait so the thread sees it must stop
         if self._thread is not None:
             await asyncio.to_thread(self._thread.join)
             self._thread = None
+
+    def _wake(self) -> None:
+        """Interrupt the reader thread's blocking wait, if it is in one."""
+        with self._lock:
+            port = self._port
+        if port is not None:
+            port.cancel()
 
     # --- writing, called from a request's thread ----------------------------------------
 
@@ -150,6 +178,7 @@ class PcscTagReader:
             if self._write is not None:
                 raise TagError("card_busy", "another card is being written")
             self._write = request
+        self._wake()  # a card may already be lying on the reader: serve it now, do not wait
         if not request.done.wait(timeout_seconds):
             with self._lock:
                 if self._write is request:  # else the reader took it this instant: wait it out
@@ -179,29 +208,47 @@ class PcscTagReader:
                 self._set_state("offline", error)
             else:
                 self._set_state("ok")
+                with self._lock:
+                    self._port = port
                 try:
                     self._watch(port)
                 except OSError as error:  # unplugged, or the PC/SC service restarted
                     self._set_state("offline", error)
                 finally:
+                    with self._lock:
+                        self._port = None
                     port.close()
             self.cancel_write()  # nobody is left to serve it
             self._stopping.wait(self._retry_seconds)
 
     def _watch(self, port: Port) -> None:
-        attempts_left = ATTEMPTS  # 0: this card is dealt with until it leaves
+        # The thread sleeps inside `port.wait`, which returns the moment a card is
+        # inserted or removed, or when a write (or stop) cancels it -- no polling.
+        # `attempts_left` lets a card whose connection breaks be retried a few
+        # times without leaving the reader; it is refreshed once the card is gone.
+        attempts_left = ATTEMPTS
+        present = False
         while not self._stopping.is_set():
-            if not port.card_present():
+            if not present:
                 attempts_left = ATTEMPTS
             else:
-                with self._lock:
-                    request, self._write = self._write, None
+                request = self._take_write()
                 if request is not None:
                     self._do_write(port, request)
-                    attempts_left = 0
+                    attempts_left = 0  # written, not also read as a tap
                 elif attempts_left:
                     attempts_left = 0 if self._do_read(port) else attempts_left - 1
-            self._stopping.wait(self._poll_seconds)
+            if self._stopping.is_set():
+                break
+            # A broken read waits a short backoff before retrying; otherwise block
+            # until the card state changes (or a write wakes us).
+            retrying = present and attempts_left and attempts_left < ATTEMPTS
+            present = port.wait(self._poll_seconds if retrying else self._idle_seconds)
+
+    def _take_write(self) -> "_Write | None":
+        with self._lock:
+            request, self._write = self._write, None
+        return request
 
     def _do_read(self, port: Port) -> bool:
         """Read the token and report it. False: the connection broke, try again."""
@@ -339,17 +386,31 @@ class _ScardConnection:
 class _ScardPort:
     def __init__(self, scard: Any, context: Any, reader: str) -> None:
         self._scard, self._context, self._reader = scard, context, reader
+        # The last reader state we saw. UNAWARE makes the first wait return at once.
+        self._known = scard.SCARD_STATE_UNAWARE
 
-    def card_present(self) -> bool:
+    def wait(self, timeout_seconds: float) -> bool:
         scard = self._scard
         result, states = scard.SCardGetStatusChange(
-            self._context, 0, [(self._reader, scard.SCARD_STATE_UNAWARE)]
+            self._context, int(timeout_seconds * 1000), [(self._reader, self._known)]
         )
+        if result in (scard.SCARD_E_TIMEOUT, scard.SCARD_E_CANCELLED):
+            return self._present(self._known)  # nothing changed, or woken to serve a write
         _check(scard, result)
-        state = states[0][1]
-        if state & (scard.SCARD_STATE_UNKNOWN | scard.SCARD_STATE_UNAVAILABLE):
+        # Feed the new state back next time, without CHANGED, so the next call
+        # blocks until the state changes again rather than returning at once.
+        self._known = states[0][1] & ~scard.SCARD_STATE_CHANGED
+        if self._known & (scard.SCARD_STATE_UNKNOWN | scard.SCARD_STATE_UNAVAILABLE):
             raise OSError("the reader has gone")
+        return self._present(self._known)
+
+    def _present(self, state: int) -> bool:
+        scard = self._scard
         return bool(state & scard.SCARD_STATE_PRESENT) and not state & scard.SCARD_STATE_MUTE
+
+    def cancel(self) -> None:
+        # Interrupts a blocking SCardGetStatusChange on this context (SCARD_E_CANCELLED).
+        self._scard.SCardCancel(self._context)
 
     def connect(self) -> Connection:
         scard = self._scard

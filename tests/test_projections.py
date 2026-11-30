@@ -124,6 +124,8 @@ def test_card_type_is_kept_from_the_event_or_inferred_for_legacy_events(db: Data
             "name": "Key", "fido_credential_id": "Y3JlZA", "fido_public_key": "cHVi",
         },  # no card_type, fido material -> fido
         "00010203-0405-0607-0809-0a0b0c0d0e0f": {"name": "Legacy SwissPass"},  # non-v4 id -> swisspass
+        # A real MediumID with '4' in the version nibble but a non-RFC-4122 variant ('e'): swisspass.
+        "be1044f2-f61c-40d5-eab4-c63ac8d4d816": {"name": "Real SwissPass"},
         "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a82": {"name": "SwissPass", "card_type": "swisspass"},
     }
     events = [created(ana, "ana")] + [
@@ -137,6 +139,7 @@ def test_card_type_is_kept_from_the_event_or_inferred_for_legacy_events(db: Data
         "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a80": "desfire",
         "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a81": "fido",
         "00010203-0405-0607-0809-0a0b0c0d0e0f": "swisspass",
+        "be1044f2-f61c-40d5-eab4-c63ac8d4d816": "swisspass",
         "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a82": "swisspass",
     }
 
