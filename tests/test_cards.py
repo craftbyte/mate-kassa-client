@@ -75,12 +75,17 @@ class Bench:
         self.port = FakePort()
         self.plugged = True
         self.tags: list[str | None] = []
+        self.tag_types: list[str | None] = []
         self.states: list[str] = []
         self.reader = PcscTagReader(self._open, SETTINGS, poll_seconds=FAST, retry_seconds=FAST)
-        self.reader.on_tag(self.tags.append)
+        self.reader.on_tag(self._record)
         self._loop = asyncio.new_event_loop()
         self._loop.run_until_complete(self.reader.start(None, lambda: self.states.append(self.reader.state)))
         wait_for(lambda: self.reader.state == "ok")
+
+    def _record(self, card_id: str | None, card_type: str | None) -> None:
+        self.tags.append(card_id)
+        self.tag_types.append(card_type)
 
     def _open(self) -> FakePort:
         if not self.plugged:
@@ -248,10 +253,10 @@ def sessions_for(app):
     return lambda account_id: {"Authorization": f"Bearer {app.state.services.sessions.open(account_id)}"}
 
 
-def tap(client: TestClient, tags: FakeTags, card_id: str | None) -> dict:
+def tap(client: TestClient, tags: FakeTags, card_id: str | None, card_type: str | None = None) -> dict:
     with client.websocket_connect("/ws") as ws:
         assert ws.receive_json()["type"] == "status"
-        tags.tap(card_id)
+        tags.tap(card_id, card_type)
         return ws.receive_json()
 
 
@@ -280,7 +285,7 @@ def test_writing_a_card_gives_it_a_random_id_and_records_it_under_its_name(clien
     assert uuid.UUID(card_id).version == 4 and card_id != ana.account_id
     event = response.json()["event"]
     assert (event["type"], event["account_id"], event["amount"]) == ("card_added", ana.account_id, 0)
-    assert event["payload"] == {"card_id": card_id, "name": "Blue card"}
+    assert event["payload"] == {"card_id": card_id, "name": "Blue card", "card_type": "desfire"}
     assert cards(db) == [(ana.account_id, "Blue card", 0)]
     assert sync.cycles_requested >= 2  # the account, then the card: pushed at once
 
@@ -411,6 +416,20 @@ def test_enrolling_a_swisspass_binds_its_own_medium_id(client, make_account, tag
     assert row["fido_public_key"] is None  # a plain card_added: nothing stored
 
 
+def test_a_cloned_swisspass_id_on_another_carrier_opens_nothing(client, make_account, tags: FakeTags):
+    """A SwissPass MediumID is public; a DESFire carrying it must not open the account."""
+    ana = make_account("ana")
+    medium_id = "00010203-0405-0607-0809-0a0b0c0d0e0f"
+    tags.carries_id = medium_id  # enrol a genuine SwissPass under its MediumID
+    bind(client, tags, ana, "My SwissPass")
+    # The same id read from the genuine SwissPass still opens the account.
+    assert tap(client, tags, medium_id)["account_id"] == ana.account_id
+    # The same id written onto a DESFire (read as 'desfire') is not honoured.
+    assert tap(client, tags, medium_id, card_type="desfire") == UNKNOWN
+    # Nor from a FIDO key claiming it.
+    assert tap(client, tags, medium_id, card_type="fido") == UNKNOWN
+
+
 def test_a_non_genuine_swisspass_surfaces_its_code(client, make_account, tags: FakeTags):
     from till.swisspass.tag import SwissPassError
 
@@ -443,9 +462,11 @@ def test_a_fido_key_is_read_when_the_token_is_not_a_desfire_card():
     write = write_fido(ctap, fido, card_id)
     credential = stored_credential(write.fido_credential_id, write.fido_public_key)
     tags: list = []
-    reader, loop = _fido_reader(ctap, fido, lambda cid: credential, tags=tags.append)
+    reader, loop = _fido_reader(
+        ctap, fido, lambda cid: credential, tags=lambda cid, kind: tags.append((cid, kind))
+    )
     try:
-        wait_for(lambda: tags == [card_id])  # DESFire declines, FIDO reads and verifies
+        wait_for(lambda: tags == [(card_id, "fido")])  # DESFire declines, FIDO reads and verifies
     finally:
         loop.run_until_complete(reader.stop())
         loop.close()
@@ -480,7 +501,7 @@ def test_a_dual_interface_token_is_enrolled_as_a_key_not_a_card():
         lambda: port, SETTINGS, fido=fido, open_ctap=lambda _conn: ctap,
         poll_seconds=FAST, retry_seconds=FAST,
     )
-    reader.on_tag(lambda _c: None)
+    reader.on_tag(lambda _c, _t: None)
     reader.fido_credentials(lambda cid: None)
     loop = asyncio.new_event_loop()
     loop.run_until_complete(reader.start(None, lambda: None))
@@ -514,7 +535,7 @@ class _NotDesfirePort:
         pass
 
 
-def _fido_reader(ctap, fido, lookup, tags=lambda _c: None):
+def _fido_reader(ctap, fido, lookup, tags=lambda _c, _t: None):
     port = _NotDesfirePort()
     reader = PcscTagReader(
         lambda: port, SETTINGS, fido=fido, open_ctap=lambda _conn: ctap,
@@ -528,7 +549,7 @@ def _fido_reader(ctap, fido, lookup, tags=lambda _c: None):
     return reader, loop
 
 
-def _swisspass_reader(connection, fido=None, open_ctap=None, tags=lambda _c: None):
+def _swisspass_reader(connection, fido=None, open_ctap=None, tags=lambda _c, _t: None):
     from swisspass_sim import FakePort
     from till.swisspass.tag import SwisspassSettings
 
@@ -550,11 +571,11 @@ def test_a_swisspass_is_read_as_its_medium_id(monkeypatch):
 
     ca = ec.generate_private_key(ec.SECP256R1())
     monkeypatch.setattr(sp, "RECOVERED_CA_KEY", ss.compressed(ca))
-    seen: list[str | None] = []
-    reader, loop = _swisspass_reader(ss.genuine(ca), tags=seen.append)
+    seen: list = []
+    reader, loop = _swisspass_reader(ss.genuine(ca), tags=lambda cid, kind: seen.append((cid, kind)))
     try:
         wait_for(lambda: seen)
-        assert seen[0] == str(uuid.UUID(bytes=ss.MID))
+        assert seen[0] == (str(uuid.UUID(bytes=ss.MID)), "swisspass")  # read as a SwissPass
     finally:
         loop.run_until_complete(reader.stop())
         loop.close()

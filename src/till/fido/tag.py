@@ -112,6 +112,7 @@ def write_fido(
     if data is None:  # a conforming authenticator always returns it
         raise FidoError("fido_failed", "the key returned no credential")
     return CardWrite(
+        card_type="fido",
         previous=previous,
         fido_credential_id=_b64(data.credential_id),
         fido_public_key=_b64(_cose_bytes(data.public_key)),

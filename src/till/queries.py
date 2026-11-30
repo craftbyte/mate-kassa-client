@@ -43,16 +43,25 @@ def get_account(conn: sqlite3.Connection, account_id: str) -> Account | None:
     return _account(row) if row else None
 
 
-def find_card_account(conn: sqlite3.Connection, card_id: str) -> Account | None:
-    """The account a member card opens (spec 4.4): none for an unknown or a removed card."""
+def find_card_account(conn: sqlite3.Connection, card_id: str, card_type: str) -> Account | None:
+    """The account a member card opens (spec 4.4): none for an unknown or removed card.
+
+    The id must be read from the carrier it was enrolled on: an id enrolled as one
+    `card_type` is never honoured from another. A SwissPass MediumID is public, so
+    without this a DESFire carrying that id would open the member's account.
+    """
     row = conn.execute(
-        "SELECT account_id FROM cards WHERE card_id = ? AND removed = 0", (card_id,)
+        "SELECT account_id FROM cards WHERE card_id = ? AND card_type = ? AND removed = 0",
+        (card_id, card_type),
     ).fetchone()
     return get_account(conn, row["account_id"]) if row else None
 
 
-def card_is_active(conn: sqlite3.Connection, card_id: str) -> bool:
-    row = conn.execute("SELECT 1 FROM cards WHERE card_id = ? AND removed = 0", (card_id,)).fetchone()
+def card_is_active(conn: sqlite3.Connection, card_id: str, card_type: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM cards WHERE card_id = ? AND card_type = ? AND removed = 0",
+        (card_id, card_type),
+    ).fetchone()
     return row is not None
 
 

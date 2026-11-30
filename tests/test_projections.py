@@ -115,6 +115,32 @@ def test_pin_is_the_newest_pin_set_and_older_hashes_are_scrubbed(db: Database):
     assert set(projection_state(db)["stored_pin_hashes"].values()) == {None}
 
 
+def test_card_type_is_kept_from_the_event_or_inferred_for_legacy_events(db: Database):
+    """A read honours an id only from its carrier, so each card_added keeps a carrier."""
+    ana = uuid7()
+    cards = {
+        "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a80": {"name": "DESFire"},  # no card_type, v4 id
+        "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a81": {
+            "name": "Key", "fido_credential_id": "Y3JlZA", "fido_public_key": "cHVi",
+        },  # no card_type, fido material -> fido
+        "00010203-0405-0607-0809-0a0b0c0d0e0f": {"name": "Legacy SwissPass"},  # non-v4 id -> swisspass
+        "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a82": {"name": "SwissPass", "card_type": "swisspass"},
+    }
+    events = [created(ana, "ana")] + [
+        foreign_event("card_added", ana, payload={"card_id": card_id, **extra})
+        for card_id, extra in cards.items()
+    ]
+    syncstore.apply_pulled_page(db, events)
+    with db.read() as conn:
+        stored = dict(conn.execute("SELECT card_id, card_type FROM cards"))
+    assert stored == {
+        "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a80": "desfire",
+        "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a81": "fido",
+        "00010203-0405-0607-0809-0a0b0c0d0e0f": "swisspass",
+        "5f0c2b6e-8a51-4d0e-9b7a-3c1d2e4f6a82": "swisspass",
+    }
+
+
 def test_rebuild_restores_projections_that_were_lost(db: Database):
     ana = uuid7()
     first = topup(ana, 500)

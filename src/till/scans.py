@@ -53,18 +53,21 @@ class ScanPipeline:
             found = queries.find_card_fido(conn, card_id)
         return stored_credential(*found) if found is not None else None
 
-    def handle_tag(self, card_id: str | None) -> None:
+    def handle_tag(self, card_id: str | None, card_type: str | None = None) -> None:
         """A member card on the PC/SC reader (spec 4.4). Called from the reader's thread.
 
-        `card_id` is what a card that proved its key holds, or None for a card
-        that is not one of ours. The account of a card that was added and not
-        removed goes to the UI as a `username` message with a ticket that
-        opens it without the PIN.
+        `card_id` is what a card that proved its identity holds, or None for a
+        card that is not one of ours; `card_type` is the carrier it was read from
+        (`desfire`, `fido` or `swisspass`). The id opens an account only when it
+        was enrolled on that same carrier -- a SwissPass MediumID is public, so an
+        id read from a DESFire must not open a SwissPass-enrolled account. The
+        account of a card that was added and not removed goes to the UI as a
+        `username` message with a ticket that opens it without the PIN.
         """
         account = None
-        if card_id is not None:
+        if card_id is not None and card_type is not None:
             with self._db.read() as conn:
-                account = queries.find_card_account(conn, card_id)
+                account = queries.find_card_account(conn, card_id, card_type)
         if account is None:
             self._hub.publish({"type": "card_unknown", "source": "card"})
             return

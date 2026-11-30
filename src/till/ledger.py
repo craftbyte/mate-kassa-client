@@ -161,24 +161,28 @@ class Ledger:
         account_id: str,
         card_id: str,
         name: str,
+        card_type: str = "desfire",
         replaces: str | None = None,
         fido_credential_id: str | None = None,
         fido_public_key: str | None = None,
     ) -> Written:
         """Record a card or key that was just written as this account's (spec 4.4).
 
-        `replaces` is the id the token held before. It is gone from the token, so
-        if it was anyone's it is removed here, in the same transaction. The fido
-        fields are a key's verification material; both are None for a DESFire card.
+        `card_type` is the carrier it was written on; a read later honours this id
+        only from the same carrier. `replaces` is the id the token held before. It
+        is gone from the token, so if it was anyone's it is removed here, in the
+        same transaction -- the replaced id was on this same token, so of this same
+        carrier. The fido fields are a key's verification material; both are None
+        for a DESFire or SwissPass card.
         """
-        payload: dict[str, Any] = {"card_id": card_id, "name": card_name(name)}
+        payload: dict[str, Any] = {"card_id": card_id, "name": card_name(name), "card_type": card_type}
         if fido_credential_id is not None and fido_public_key is not None:
             payload["fido_credential_id"] = fido_credential_id
             payload["fido_public_key"] = fido_public_key
         with self._db.write() as conn:
             _require_account(conn, account_id)
-            if replaces is not None and queries.card_is_active(conn, replaces):
-                owner = queries.find_card_account(conn, replaces)
+            if replaces is not None and queries.card_is_active(conn, replaces, card_type):
+                owner = queries.find_card_account(conn, replaces, card_type)
                 self._append(
                     conn, "card_removed", owner.account_id if owner else account_id, 0,
                     {"card_id": replaces},

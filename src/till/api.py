@@ -406,7 +406,8 @@ def post_card(account_id: str, body: CardIn, s: S, token: Token) -> dict[str, An
     # was given the random one above. Should this fail, a written token holds an
     # id nobody knows and opens nothing.
     written = s.ledger.add_card(
-        account_id, write.card_id or card_id, name, replaces=write.previous,
+        account_id, write.card_id or card_id, name, card_type=write.card_type,
+        replaces=write.previous,
         fido_credential_id=write.fido_credential_id, fido_public_key=write.fido_public_key,
     )
     return _wrote(s, written)

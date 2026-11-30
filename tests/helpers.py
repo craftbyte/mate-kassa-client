@@ -131,8 +131,22 @@ class FakeTags:
     async def stop(self) -> None:
         self._release.set()
 
-    def tap(self, card_id: str | None) -> None:
-        self._callback(card_id)
+    @property
+    def card_type(self) -> str:
+        """The carrier this token presents, from the mode a test put it in."""
+        if self.carries_id is not None:
+            return "swisspass"
+        if self.fido is not None:
+            return "fido"
+        return "desfire"
+
+    def tap(self, card_id: str | None, card_type: str | None = None) -> None:
+        # None card_id means "not one of ours"; otherwise report the carrier it
+        # was read from, or the one a test forces (to prove a cross-carrier read).
+        if card_id is None:
+            self._callback(None, None)
+        else:
+            self._callback(card_id, card_type or self.card_type)
 
     def hold(self) -> None:
         self._release.clear()
@@ -154,7 +168,7 @@ class FakeTags:
         self.written.append(self.carries_id or card_id)
         fido_id, fido_key = self.fido or (None, None)
         return CardWrite(
-            previous=self.previous, card_id=self.carries_id,
+            card_type=self.card_type, previous=self.previous, card_id=self.carries_id,
             fido_credential_id=fido_id, fido_public_key=fido_key,
         )
 

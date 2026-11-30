@@ -131,7 +131,7 @@ def write_swisspass(connection: Any, settings: SwisspassSettings) -> CardWrite:
     `CardWrite.card_id` carries it back for the `card_added` event. SwissPassError
     with a stable `code` (`swisspass_not_genuine`, `swisspass_expired`, `swisspass_failed`).
     """
-    return CardWrite(card_id=_authenticate(_Channel(connection)), previous=None)
+    return CardWrite(card_type="swisspass", card_id=_authenticate(_Channel(connection)), previous=None)
 
 
 def _authenticate(channel: _Channel) -> str:

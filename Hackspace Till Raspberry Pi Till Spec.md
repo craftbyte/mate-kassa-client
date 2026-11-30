@@ -69,7 +69,7 @@ This section is the interface between the server and the tills. It appears word 
 | `topup` | Target account | `+amount_cents` | `{"method", "amount_cents", "reference"?}` |
 | `adjustment` | Target account | Any | `{"note"}`; created on the server only |
 | `void` | Account of the target, or null | 0 | `{"target_id", "reason"?}` |
-| `card_added` | Account the card opens | 0 | `{"card_id", "name"}` |
+| `card_added` | Account the card opens | 0 | `{"card_id", "name", "card_type"?, "fido_credential_id"?, "fido_public_key"?}` |
 | `card_removed` | Account of the card | 0 | `{"card_id"}` |
 
 Field rules:
@@ -81,7 +81,8 @@ Field rules:
 - `total_cents` equals the sum of `qty` times `unit_price_cents` over the items.
 - `method`: `cash` or `bank`. A `bank` top-up made on a till carries `reference` (see 2.6).
 - `amount_cents` is greater than 0.
-- `card_id` is a UUID, lowercase with hyphens, of any version. A till makes a new random one each time it writes a member card. A card's `name` is 1 to 40 characters, chosen by the member.
+- `card_id` is a UUID, lowercase with hyphens, of any version. A till makes a new random one each time it writes a DESFire card or a FIDO2 key; a SwissPass carries its own id (its MediumID). A card's `name` is 1 to 40 characters, chosen by the member.
+- `card_type` is the carrier the id was read from: `desfire`, `fido` or `swisspass`. A till honours an id only when it is read from the carrier it was enrolled on, so a card enrolled on one carrier cannot be opened from another — this matters because a SwissPass MediumID is public, so without it a DESFire carrying that id would open the member's account. It may be absent on events written before the field existed; a node then reads it as `fido` when the fido material is present and `desfire` otherwise. `fido_credential_id` and `fido_public_key` are present only for a FIDO2 key (4.4).
 
 ### 2.4 Projection rules
 
@@ -339,7 +340,7 @@ With a `[fido]` table the same PC/SC reader also accepts FIDO2 security keys as 
 With a `[swisspass]` table the same PC/SC reader also accepts SwissPass contactless cards. A SwissPass is read-only — nothing is written to it. It carries its own CA-signed identity (a 16-byte MediumID and a P-256 card key, bound by a compact certificate), and the till uses the MediumID (as a UUID) as the card id. Account pairing and revocation are the same `card_added`/`card_removed` events; a tap opens the account without the PIN.
 
 - Nothing is stored per card. Every tap proves, in two parts: (1) the card's certificate chains to the pinned `SwissPass_CA_1` key and is in date — a genuine SwissPass, whose CA is trusted to issue unique MediumIDs — and (2) a fresh random challenge signed by that certificate's key — possession. A card that is not a genuine, in-date SwissPass, or cannot sign the challenge, opens nothing.
-- Enrolling runs the same two checks and records the MediumID, through the same "Write card" flow; there is no PIN and nothing is written to the card.
+- Enrolling runs the same two checks and records the MediumID, through the same "Write card" flow, with `card_type` `swisspass`; there is no PIN and nothing is written to the card. Because a MediumID is public — anyone can read it off the card — the id is honoured only when it is read back from a genuine SwissPass: a tap read from a DESFire or a FIDO key, even one carrying that MediumID, opens nothing (see `card_type` in 2.3).
 - The protocol was reverse-engineered from the card and the `SwissPass_CA_1` key recovered from real certificates (not an official spec). `cryptography` (a core dependency) does the ECDSA/ASN.1 work; the reader binding is the `swisspass` extra, installed only when `[swisspass]` is set.
 
 ## 5. Screens and flows

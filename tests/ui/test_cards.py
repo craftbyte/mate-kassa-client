@@ -81,7 +81,7 @@ def test_manage_writes_a_card_after_the_current_pin(ui: Ui, till: Till):
     (card_id,) = till.tags.written
     (added,) = till.events("card_added")
     assert added["account_id"] == ana["account_id"]
-    assert added["payload"] == {"card_id": card_id, "name": "blue card"}
+    assert added["payload"] == {"card_id": card_id, "name": "blue card", "card_type": "desfire"}
     ui.tap("account-history")
     ui.see_part("screen-history", "Card added: blue card")
 

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class CardWrite:
+    card_type: str = "desfire"  # the carrier written: 'desfire', 'fido' or 'swisspass'
     previous: str | None = None  # the card id this token held before, if any
     card_id: str | None = None  # the id the token itself carries (SwissPass); else None
     fido_credential_id: str | None = None  # base64url, for a FIDO key

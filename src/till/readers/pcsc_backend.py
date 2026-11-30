@@ -35,9 +35,11 @@ POLL_SECONDS = 0.2
 RETRY_SECONDS = 2.0
 ATTEMPTS = 3  # per card on the reader, when the connection breaks while it is handled
 
-# Called on the reader's thread with the card id a card holds, or None for a
-# card that is not one of ours.
-OnTag = Callable[[str | None], None]
+# Called on the reader's thread with the card id a card holds and the carrier it
+# was read from ('desfire', 'fido' or 'swisspass'), or (None, None) for a card
+# that is not one of ours. The carrier matters: an id is honoured only from the
+# carrier it was enrolled on (a SwissPass MediumID is public).
+OnTag = Callable[[str | None, str | None], None]
 # Given the open connection, a fido2 Ctap2 for a FIDO2 key on it, or None when
 # the token is not a FIDO2 key. Reuses the connection the reader already holds.
 OpenCtap = Callable[["Connection"], Any]
@@ -208,17 +210,25 @@ class PcscTagReader:
         except OSError:
             return False
         card_id: str | None = None
+        card_type: str | None = None
         try:
             # SwissPass before FIDO2 before DESFire: a SwissPass also has a FIDO
             # applet, and a FIDO key may also emulate DESFire, so try the most
-            # specific first. Each probe leaves a non-matching card untouched.
+            # specific first. Each probe leaves a non-matching card untouched. The
+            # carrier that answers is reported with the id: a read honours an id
+            # only from the carrier it was enrolled on.
             if self._swisspass is not None:
                 card_id = self._read_swisspass(connection)
+                if card_id is not None:
+                    card_type = "swisspass"
             if card_id is None and self._fido is not None:
                 card_id = self._read_fido(connection)  # the same card handle, not a new one
+                if card_id is not None:
+                    card_type = "fido"
             if card_id is None:
                 try:
                     card_id = read_card(Desfire(connection.transceive), self._settings)
+                    card_type = "desfire"
                 except TagError:
                     card_id = None
         except OSError:
@@ -228,7 +238,7 @@ class PcscTagReader:
         log.debug("card: read a token, %s", "ours" if card_id else "not ours")
         if self._on_tag is not None:
             try:
-                self._on_tag(card_id)
+                self._on_tag(card_id, card_type)
             except Exception as error:  # the thread must survive; the message could quote the card
                 log.error("card: could not handle a read (%s)", type(error).__name__)
         return True

@@ -281,6 +281,11 @@ exactly as for the other carriers; the card stores no till data.
   opens nothing. The fresh challenge makes a captured answer useless next time.
 - **Enrolling** ("Write card", same flow) runs the same two checks and records
   the MediumID; there is no PIN and nothing is written to the card.
+- **The MediumID is public** — anyone can read it off the card. So the id is
+  honoured only when read back from a genuine SwissPass: the `card_added` records
+  the carrier (`card_type`), and a tap read from a DESFire or FIDO key, even one
+  carrying that MediumID, opens nothing. (The same binding keeps any carrier's id
+  from being replayed on another.)
 - The protocol was reverse-engineered from the card (not an official spec) and
   the CA key was recovered from real certificates. `cryptography` (already a core
   dependency) does the ECDSA/ASN.1 work; the reader binding is the optional
