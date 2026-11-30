@@ -399,6 +399,27 @@ def test_enrolling_a_fido_key_stores_its_verification_material(client, make_acco
     assert (row["fido_credential_id"], row["fido_public_key"]) == ("Y3JlZA", "cHVibGljLWtleQ")
 
 
+def test_enrolling_a_swisspass_binds_its_own_medium_id(client, make_account, tags: FakeTags, db):
+    ana = make_account("ana")
+    tags.carries_id = "00010203-0405-0607-0809-0a0b0c0d0e0f"  # the MediumID as a UUID
+    bind(client, tags, ana, "My SwissPass")
+    with db.read() as conn:
+        row = conn.execute(
+            "SELECT card_id, fido_public_key FROM cards WHERE account_id = ?", (ana.account_id,)
+        ).fetchone()
+    assert row["card_id"] == tags.carries_id  # not the random id the till offered
+    assert row["fido_public_key"] is None  # a plain card_added: nothing stored
+
+
+def test_a_non_genuine_swisspass_surfaces_its_code(client, make_account, tags: FakeTags):
+    from till.swisspass.tag import SwissPassError
+
+    ana = make_account("ana")
+    tags.outcome = SwissPassError("swisspass_not_genuine", "not a genuine SwissPass")
+    resp = client.post(f"/api/accounts/{ana.account_id}/card", json={"name": "Pass"}, headers=ana.auth)
+    assert resp.json()["error"] == "swisspass_not_genuine"
+
+
 def test_a_key_pin_is_asked_for_then_forwarded(client, make_account, tags: FakeTags):
     from till.fido.tag import FidoError
 
@@ -505,6 +526,62 @@ def _fido_reader(ctap, fido, lookup, tags=lambda _c: None):
     loop.run_until_complete(reader.start(None, lambda: None))
     wait_for(lambda: reader.state == "ok")
     return reader, loop
+
+
+def _swisspass_reader(connection, fido=None, open_ctap=None, tags=lambda _c: None):
+    from swisspass_sim import FakePort
+    from till.swisspass.tag import SwisspassSettings
+
+    reader = PcscTagReader(
+        lambda: FakePort(connection), SETTINGS, fido=fido, open_ctap=open_ctap,
+        swisspass=SwisspassSettings(), poll_seconds=FAST, retry_seconds=FAST,
+    )
+    reader.on_tag(tags)
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(reader.start(None, lambda: None))
+    wait_for(lambda: reader.state == "ok")
+    return reader, loop
+
+
+def test_a_swisspass_is_read_as_its_medium_id(monkeypatch):
+    import swisspass_sim as ss
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from till.swisspass import tag as sp
+
+    ca = ec.generate_private_key(ec.SECP256R1())
+    monkeypatch.setattr(sp, "RECOVERED_CA_KEY", ss.compressed(ca))
+    seen: list[str | None] = []
+    reader, loop = _swisspass_reader(ss.genuine(ca), tags=seen.append)
+    try:
+        wait_for(lambda: seen)
+        assert seen[0] == str(uuid.UUID(bytes=ss.MID))
+    finally:
+        loop.run_until_complete(reader.stop())
+        loop.close()
+
+
+def test_a_swisspass_is_enrolled_before_fido_with_its_own_id(monkeypatch):
+    """A SwissPass also has a FIDO applet, so it must be detected before FIDO."""
+    import swisspass_sim as ss
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from fido_sim import FakeCtap2
+    from till.fido.tag import FidoSettings
+    from till.swisspass import tag as sp
+
+    ca = ec.generate_private_key(ec.SECP256R1())
+    monkeypatch.setattr(sp, "RECOVERED_CA_KEY", ss.compressed(ca))
+    reader, loop = _swisspass_reader(
+        ss.genuine(ca), fido=FidoSettings(rp_id="till.test"), open_ctap=lambda _c: FakeCtap2()
+    )
+    reader.fido_credentials(lambda cid: None)
+    try:
+        wait_for(lambda: reader.state == "ok")
+        written = reader.write("0190a8c0-7e2b-7c3d-9f10-2a5b6c7d8e9f", timeout_seconds=3)
+        assert written.card_id == str(uuid.UUID(bytes=ss.MID))
+        assert written.fido_public_key is None  # the SwissPass path ran, not FIDO enrollment
+    finally:
+        loop.run_until_complete(reader.stop())
+        loop.close()
 
 
 def test_the_ui_learns_that_this_till_writes_cards(client: TestClient):

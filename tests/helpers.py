@@ -116,6 +116,7 @@ class FakeTags:
         self.cancelled = 0
         self.previous: str | None = None
         self.fido: tuple[str, str] | None = None  # (credential_id, public_key), base64url
+        self.carries_id: str | None = None  # a token with its own id (SwissPass); overrides card_id
         self.needs_key_pin = False  # a FIDO2 key that asks for its PIN until one is given
         self._callback = None
         self._release = threading.Event()
@@ -150,10 +151,11 @@ class FakeTags:
             raise FidoError("fido_pin_required", "the key needs its PIN")
         if self.outcome is not None:
             raise self.outcome
-        self.written.append(card_id)
+        self.written.append(self.carries_id or card_id)
         fido_id, fido_key = self.fido or (None, None)
         return CardWrite(
-            previous=self.previous, fido_credential_id=fido_id, fido_public_key=fido_key
+            previous=self.previous, card_id=self.carries_id,
+            fido_credential_id=fido_id, fido_public_key=fido_key,
         )
 
     def cancel_write(self) -> None:

@@ -71,9 +71,10 @@ def _build_pcsc(config: Config) -> Reader:
         ),
     )
     fido, open_ctap = _build_fido(config)
+    swisspass = _build_swisspass(config)
     try:
         return pcsc_backend.PcscTagReader(
-            pcsc_backend.open_port(config.card.device), settings, fido, open_ctap
+            pcsc_backend.open_port(config.card.device), settings, fido, open_ctap, swisspass
         )
     except ImportError:
         raise ConfigError(
@@ -93,6 +94,21 @@ def _build_fido(config: Config) -> tuple[Any, Any]:
     except ImportError:
         raise ConfigError("[fido] member keys are not installed: run uv sync --extra fido") from None
     return FidoSettings(rp_id=config.fido.rp_id), pcsc.open_ctap
+
+
+def _build_swisspass(config: Config) -> Any:
+    """SwissPass cards, when a [swisspass] table turned them on; else None."""
+    if config.swisspass is None:
+        return None
+    from till.swisspass import tag
+
+    try:
+        tag.require()  # fail at config time if cryptography is missing
+    except ImportError:
+        raise ConfigError(
+            "[swisspass] member cards are not installed: run uv sync --extra swisspass"
+        ) from None
+    return tag.SwisspassSettings()
 
 
 def _build(source: Source, config: ReaderConfig, where: str) -> Reader:

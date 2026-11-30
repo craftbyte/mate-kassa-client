@@ -39,6 +39,12 @@ aes_cmks = {{ till_desfire_aes_cmks | to_json }}
 [fido]
 rp_id = "{{ till_fido_rp_id }}"
 {% endif %}
+{% if till_swisspass %}
+
+# SwissPass member cards (spec 4.4): read-only, the card's own CA-signed
+# MediumID is the card id. Only a genuine, in-date SwissPass is accepted.
+[swisspass]
+{% endif %}
 
 {% endif %}
 [pin]

@@ -327,12 +327,20 @@ A third card backend, `pcsc`, lets the till talk to MIFARE DESFire EV3 cards its
 
 #### Member keys (FIDO2)
 
-With a `[fido]` table the same PC/SC reader also accepts FIDO2 security keys as member credentials, alongside DESFire cards. A token is auto-detected: a FIDO2 key is tried first (so a key that also emulates a DESFire card is used as a key), and a token with no FIDO applet is handled as a DESFire card as above.
+With a `[fido]` table the same PC/SC reader also accepts FIDO2 security keys as member credentials, alongside DESFire cards. A token is auto-detected in order of specificity: a SwissPass card first (below), then a FIDO2 key (so a key that also emulates a DESFire card is used as a key), then a DESFire card. SwissPass is tried before FIDO because it too has a FIDO applet.
 
 - A key carries the card id as a resident (discoverable) credential whose user handle is the id, under the configured `rp_id`. Account pairing and revocation are the same `card_added`/`card_removed` events; a tap opens the account without the PIN.
 - Reading uses no user verification: the till asks for an assertion under `rp_id`, reads the user handle, and verifies the assertion signature against the credential's public key. That public key, and the credential id, are captured at enrollment and carried in the `card_added` event (its `fido_public_key` and `fido_credential_id`, base64url), so every synced till can verify. A key that does not verify, or whose card is unknown or removed, opens nothing.
 - Enrolling creates a resident credential with a new card id, through the same "Write card" flow. User verification is used only when the key refuses to store a resident credential without it; then the till asks for the key's own PIN and the member holds the key again.
 - `rp_id` is the `[fido]` table of the config, the same on every till. FIDO2 work uses the `fido2` library, installed only when `[fido]` is set.
+
+#### Member cards (SwissPass)
+
+With a `[swisspass]` table the same PC/SC reader also accepts SwissPass contactless cards. A SwissPass is read-only — nothing is written to it. It carries its own CA-signed identity (a 16-byte MediumID and a P-256 card key, bound by a compact certificate), and the till uses the MediumID (as a UUID) as the card id. Account pairing and revocation are the same `card_added`/`card_removed` events; a tap opens the account without the PIN.
+
+- Nothing is stored per card. Every tap proves, in two parts: (1) the card's certificate chains to the pinned `SwissPass_CA_1` key and is in date — a genuine SwissPass, whose CA is trusted to issue unique MediumIDs — and (2) a fresh random challenge signed by that certificate's key — possession. A card that is not a genuine, in-date SwissPass, or cannot sign the challenge, opens nothing.
+- Enrolling runs the same two checks and records the MediumID, through the same "Write card" flow; there is no PIN and nothing is written to the card.
+- The protocol was reverse-engineered from the card and the `SwissPass_CA_1` key recovered from real certificates (not an official spec). `cryptography` (a core dependency) does the ECDSA/ASN.1 work; the reader binding is the `swisspass` extra, installed only when `[swisspass]` is set.
 
 ## 5. Screens and flows
 

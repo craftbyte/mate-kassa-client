@@ -136,6 +136,10 @@ the debug panel and does the till create a missing pepper file itself.
 | --- | --- | --- |
 | `rp_id` | The relying-party id (a host name) the card id is stored under on a FIDO2 key. The same on every till | none; required in the table |
 
+`[swisspass]`, optional, only with `[card] backend = "pcsc"` (see "Member cards:
+SwissPass" below): an empty table turns it on. It has no keys — the SwissPass CA
+is pinned in the code and only a genuine, in-date SwissPass is accepted.
+
 `[pin]`:
 
 | Key | Meaning | Default |
@@ -238,9 +242,10 @@ A key carries the same kind of random card id, in a **resident (discoverable)
 credential** whose *user handle* is the card id, under the configured `rp_id`.
 Everything downstream is identical: a `card_added` ties the id to an account,
 `card_removed` revokes it, and a tap opens the account without the PIN. A token
-on the reader is auto-detected: a FIDO2 key is tried first (so a key that also
-emulates a DESFire card is used as a key), and a token with no FIDO applet is
-read or written as a DESFire card.
+on the reader is auto-detected in order of specificity: a **SwissPass** card
+first (see below), then a **FIDO2 key** (so a key that also emulates a DESFire
+card is used as a key), then a **DESFire card**. A SwissPass is tried before FIDO
+because it too has a FIDO applet that would otherwise claim it.
 
 - **Reading** never uses user verification: the till asks for an assertion
   under `rp_id` and reads the user handle. It then **verifies the assertion
@@ -257,6 +262,30 @@ read or written as a DESFire card.
 - `fido2` (Yubico's python-fido2) does the CTAP2, CBOR, COSE and PIN/UV work.
   It is an optional extra (`uv sync --extra fido`), imported only when `[fido]`
   is set, so a till without member keys needs neither it nor the reader.
+
+## Member cards: SwissPass
+
+With a `[swisspass]` table (and `[card] backend = "pcsc"`) the same reader also
+accepts **SwissPass** contactless cards. Unlike a DESFire card or a FIDO2 key,
+a SwissPass is **read-only**: nothing is written to it. It carries its own
+CA-signed identity — a 16-byte **MediumID** and a P-256 card key bound by a
+compact certificate — and the till uses the MediumID (as a UUID) directly as the
+card id. So a `card_added` ties that MediumID to an account and a tap opens it,
+exactly as for the other carriers; the card stores no till data.
+
+- **Every tap is a two-part proof, with nothing stored per card.** The till
+  verifies (1) the card's certificate chains to the pinned `SwissPass_CA_1` key
+  and is in date — a genuine SwissPass, whose CA is trusted to issue unique
+  MediumIDs — and (2) a fresh random challenge signed by that certificate's key —
+  possession. A card that is not a genuine, in-date SwissPass, or cannot sign,
+  opens nothing. The fresh challenge makes a captured answer useless next time.
+- **Enrolling** ("Write card", same flow) runs the same two checks and records
+  the MediumID; there is no PIN and nothing is written to the card.
+- The protocol was reverse-engineered from the card (not an official spec) and
+  the CA key was recovered from real certificates. `cryptography` (already a core
+  dependency) does the ECDSA/ASN.1 work; the reader binding is the optional
+  `swisspass` extra (`uv sync --extra swisspass`), imported only when
+  `[swisspass]` is set.
 
 ## Sync, first run and recovery
 

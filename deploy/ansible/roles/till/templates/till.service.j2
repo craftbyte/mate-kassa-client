@@ -5,6 +5,10 @@ After=network.target
 Wants=pcscd.socket
 After=pcscd.socket
 {% endif %}
+{% if till_card_backend == 'pcsc' and till_reader_14443a_only | default(true) %}
+Wants=till-omnikey.service
+After=till-omnikey.service
+{% endif %}
 
 [Service]
 Type=exec

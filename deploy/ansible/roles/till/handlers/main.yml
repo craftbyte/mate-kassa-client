@@ -1,3 +1,12 @@
+# Handlers run in the order they are defined here, not the order notified. pcscd
+# is first so that, when the CCID escape option changes, pcscd reloads the plist
+# before the till (and the OMNIKEY config oneshot it pulls in) restarts.
+- name: Restart pcscd
+  become: true
+  ansible.builtin.systemd_service:
+    name: pcscd.service
+    state: restarted
+
 - name: Restart till
   become: true
   ansible.builtin.systemd_service:

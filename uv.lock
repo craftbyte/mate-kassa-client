@@ -880,6 +880,9 @@ pcsc = [
 serial = [
     { name = "pyserial" },
 ]
+swisspass = [
+    { name = "pyscard" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -905,12 +908,13 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyscard", marker = "extra == 'fido'", specifier = ">=2.1" },
     { name = "pyscard", marker = "extra == 'pcsc'", specifier = ">=2.1" },
+    { name = "pyscard", marker = "extra == 'swisspass'", specifier = ">=2.1" },
     { name = "pyserial", marker = "extra == 'serial'", specifier = ">=3.5" },
     { name = "segno", specifier = ">=1.6" },
     { name = "uvicorn", specifier = ">=0.30" },
     { name = "websockets", specifier = ">=13" },
 ]
-provides-extras = ["evdev", "serial", "pcsc", "fido"]
+provides-extras = ["evdev", "serial", "pcsc", "fido", "swisspass"]
 
 [package.metadata.requires-dev]
 dev = [

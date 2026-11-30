@@ -1,0 +1,21 @@
+[Unit]
+Description=Restrict the OMNIKEY card reader to ISO 14443 Type A polling
+Documentation=file:///usr/local/lib/till-configure-omnikey.py
+Wants=pcscd.socket
+After=pcscd.socket
+# Runs while the reader is free, before the till opens it.
+Before=till.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=till
+Group=till
+# Idempotent: reads the current polling order and only writes (resetting the
+# reader) when it is not already Type A only. Exits non-zero if the reader is
+# absent, which leaves the till free to start anyway (it only Wants this).
+ExecStart=/opt/till/.venv/bin/python /usr/local/lib/till-configure-omnikey.py "{{ till_card_device if till_card_device else 'OMNIKEY' }}"
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

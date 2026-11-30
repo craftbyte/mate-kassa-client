@@ -185,6 +185,9 @@
   "error.fido_pin_blocked": "Varnostni ključ je zaklenjen po preveč napačnih PIN-ih.",
   "error.fido_pin_unset": "Ta varnostni ključ nima nastavljenega PIN-a; najprej ga nastavi na ključu.",
   "error.fido_failed": "Varnostni ključ ni mogel shraniti poverilnice. Poskusi znova.",
+  "error.swisspass_not_genuine": "To ni pristna kartica SwissPass.",
+  "error.swisspass_expired": "Ta kartica SwissPass je potekla.",
+  "error.swisspass_failed": "Kartice SwissPass ni bilo mogoče prebrati. Drži jo pri miru in poskusi znova.",
   "event.card_added": "Kartica dodana: {name}",
   "event.card_removed": "Kartica odstranjena"
 }

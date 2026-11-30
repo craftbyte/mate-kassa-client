@@ -185,6 +185,9 @@
   "error.fido_pin_blocked": "The security key is locked after too many wrong PINs.",
   "error.fido_pin_unset": "This security key has no PIN set; set one on the key first.",
   "error.fido_failed": "The security key could not store the credential. Try again.",
+  "error.swisspass_not_genuine": "This is not a genuine SwissPass card.",
+  "error.swisspass_expired": "This SwissPass card has expired.",
+  "error.swisspass_failed": "The SwissPass card could not be read. Hold it still and try again.",
   "event.card_added": "Card added: {name}",
   "event.card_removed": "Card removed"
 }

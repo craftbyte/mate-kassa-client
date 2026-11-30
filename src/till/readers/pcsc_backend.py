@@ -20,6 +20,13 @@ from till.cards import CardWrite
 from till.desfire.card import Desfire
 from till.desfire.tag import TagError, TagSettings, is_desfire, read_card, write_card
 from till.fido.tag import CredentialLookup, FidoError, FidoSettings, read_fido, write_fido
+from till.swisspass.tag import (
+    SwissPassError,
+    SwisspassSettings,
+    read_swisspass,
+    select_swisspass,
+    write_swisspass,
+)
 from till.readers import OnScan, OnState, ReaderState, Source
 
 log = logging.getLogger(__name__)
@@ -63,7 +70,7 @@ class _Write:
     card_id: str
     key_pin: str | None = None  # a FIDO2 key's PIN, when one is needed to enroll
     done: threading.Event = field(default_factory=threading.Event)
-    error: TagError | FidoError | None = None
+    error: TagError | FidoError | SwissPassError | None = None
     result: CardWrite | None = None
 
 
@@ -76,6 +83,7 @@ class PcscTagReader:
         settings: TagSettings,
         fido: FidoSettings | None = None,
         open_ctap: OpenCtap | None = None,
+        swisspass: SwisspassSettings | None = None,
         poll_seconds: float = POLL_SECONDS,
         retry_seconds: float = RETRY_SECONDS,
     ) -> None:
@@ -83,6 +91,7 @@ class PcscTagReader:
         self._settings = settings
         self._fido = fido  # None: this reader does not do FIDO2 keys
         self._open_ctap = open_ctap
+        self._swisspass = swisspass  # None: this reader does not do SwissPass cards
         self._poll_seconds = poll_seconds
         self._retry_seconds = retry_seconds
         self._state: ReaderState = "offline"
@@ -200,8 +209,12 @@ class PcscTagReader:
             return False
         card_id: str | None = None
         try:
-            # FIDO2 first: a key that also emulates DESFire must be read as a key.
-            if self._fido is not None:
+            # SwissPass before FIDO2 before DESFire: a SwissPass also has a FIDO
+            # applet, and a FIDO key may also emulate DESFire, so try the most
+            # specific first. Each probe leaves a non-matching card untouched.
+            if self._swisspass is not None:
+                card_id = self._read_swisspass(connection)
+            if card_id is None and self._fido is not None:
                 card_id = self._read_fido(connection)  # the same card handle, not a new one
             if card_id is None:
                 try:
@@ -219,6 +232,17 @@ class PcscTagReader:
             except Exception as error:  # the thread must survive; the message could quote the card
                 log.error("card: could not handle a read (%s)", type(error).__name__)
         return True
+
+    def _read_swisspass(self, connection: Connection) -> str | None:
+        if self._swisspass is None:
+            return None
+        try:
+            return read_swisspass(connection, self._swisspass)  # the same card handle
+        except OSError:
+            raise  # the card has gone: let _do_read try again
+        except Exception as error:  # a card we cannot read or verify is simply not ours
+            log.debug("card: swisspass read gave nothing (%s)", type(error).__name__)
+            return None
 
     def _read_fido(self, connection: Connection) -> str | None:
         if self._open_ctap is None or self._fido is None or self._fido_lookup is None:
@@ -238,23 +262,33 @@ class PcscTagReader:
         try:
             connection = port.connect()
             try:
-                # FIDO2 first: a key that also emulates DESFire must be enrolled as a key.
-                ctap = self._open_ctap(connection) if self._open_ctap and self._fido else None
-                card = Desfire(connection.transceive)
-                if ctap is not None:
-                    request.result = write_fido(ctap, self._fido, request.card_id, request.key_pin)
-                elif is_desfire(card):
-                    request.result = write_card(card, self._settings, request.card_id)
+                # SwissPass before FIDO2 before DESFire: a SwissPass also has a
+                # FIDO applet, and a FIDO key may also emulate DESFire, so detect
+                # the most specific first.
+                if self._swisspass is not None and select_swisspass(connection):
+                    request.result = write_swisspass(connection, self._swisspass)
                 else:
-                    raise TagError("card_foreign", "the token is neither a card this till reads nor a key")
+                    ctap = self._open_ctap(connection) if self._open_ctap and self._fido else None
+                    card = Desfire(connection.transceive)
+                    if ctap is not None:
+                        request.result = write_fido(ctap, self._fido, request.card_id, request.key_pin)
+                    elif is_desfire(card):
+                        request.result = write_card(card, self._settings, request.card_id)
+                    else:
+                        raise TagError("card_foreign", "the token is neither a card this till reads nor a key")
             finally:
                 connection.close()
-        except (TagError, FidoError) as error:
+        except (TagError, FidoError, SwissPassError) as error:
             request.error = error
-        except OSError:
+        except OSError as error:
             request.error = TagError("card_failed", "the card left the reader too early")
+            log.warning("card: write failed, the token went away (%r)", error)
         except Exception as error:
+            # An unexpected failure from the card or the fido2 stack: the type and
+            # message help tell a flaky token from a real bug. No card id is read
+            # here (we are writing one), so logging the exception is safe.
             request.error = TagError("card_failed", type(error).__name__)
+            log.warning("card: write failed unexpectedly (%r)", error)
         log.info("card: wrote a token: %s", request.error.code if request.error else "ok")
         request.done.set()
 

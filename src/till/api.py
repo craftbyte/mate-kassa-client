@@ -39,6 +39,7 @@ from till.db import Database
 from till.cards import CardWrite
 from till.desfire.tag import TagError
 from till.fido.tag import FidoError
+from till.swisspass.tag import SwissPassError
 from till.errors import Refused
 from till.events import uuid7
 from till.hub import Hub
@@ -398,12 +399,14 @@ def post_card(account_id: str, body: CardIn, s: S, token: Token) -> dict[str, An
     card_id = str(uuid.uuid4())
     try:
         write = s.tags.write(card_id, CARD_WAIT_SECONDS, body.key_pin)
-    except (TagError, FidoError) as error:
+    except (TagError, FidoError, SwissPassError) as error:
         log.info("card: not written (%s)", error.code)
         raise Refused(error.code, "the card was not written") from None
-    # Should this fail, the token holds an id nobody knows and opens nothing.
+    # A SwissPass carries its own id (its MediumID); a DESFire card or FIDO key
+    # was given the random one above. Should this fail, a written token holds an
+    # id nobody knows and opens nothing.
     written = s.ledger.add_card(
-        account_id, card_id, name, replaces=write.previous,
+        account_id, write.card_id or card_id, name, replaces=write.previous,
         fido_credential_id=write.fido_credential_id, fido_public_key=write.fido_public_key,
     )
     return _wrote(s, written)

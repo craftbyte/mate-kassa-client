@@ -43,6 +43,20 @@ def test_bad_fido_config_is_refused(tmp_path, body):
         load_config(write_config(tmp_path, body))
 
 
+def test_swisspass_config_loads_with_the_pcsc_backend(tmp_path):
+    config = load_config(write_config(tmp_path, CARD + "[swisspass]\n"))
+    assert config.swisspass is not None
+
+
+@pytest.mark.parametrize("body", [
+    "[swisspass]\n",                 # no pcsc card backend
+    CARD + "[swisspass]\nextra = true\n",  # unknown key
+])
+def test_bad_swisspass_config_is_refused(tmp_path, body):
+    with pytest.raises(ConfigError):
+        load_config(write_config(tmp_path, body))
+
+
 def test_defaults_are_the_ones_in_the_spec(tmp_path):
     config = load_config(write_config(tmp_path, ""))
     assert (config.language, config.db_path) == ("sl", "/var/lib/till/till.db")

@@ -68,6 +68,15 @@ class FidoConfig:
 
 
 @dataclass(frozen=True)
+class SwisspassConfig:
+    """SwissPass member cards for the `pcsc` card backend (spec 4.4).
+
+    An empty `[swisspass]` table turns the carrier on; there is nothing to set,
+    as the SwissPass CA is pinned in `till.swisspass.tag`.
+    """
+
+
+@dataclass(frozen=True)
 class PinConfig:
     argon2_memory_kib: int = 65536
     argon2_passes: int = 3
@@ -116,6 +125,7 @@ class Config:
     card: ReaderConfig = ReaderConfig(backend="evdev")
     desfire: DesfireConfig | None = None  # required by the pcsc card backend
     fido: FidoConfig | None = None  # member keys, only with the pcsc card backend
+    swisspass: SwisspassConfig | None = None  # SwissPass cards, only with the pcsc card backend
     pin: PinConfig = PinConfig()
     ui: UiConfig = UiConfig()
     sync: SyncConfig = SyncConfig()
@@ -131,6 +141,7 @@ _SECTIONS = {
     "card": (ReaderConfig, ("pcsc", "evdev", "sim", "none")),
     "desfire": (DesfireConfig, None),
     "fido": (FidoConfig, None),
+    "swisspass": (SwisspassConfig, None),
     "pin": (PinConfig, None),
     "ui": (UiConfig, None),
     "sync": (SyncConfig, None),
@@ -168,6 +179,7 @@ def load_config(path: Path | str) -> Config:
         raise ConfigError("language must be sl or en")
     _check_desfire(config)
     _check_fido(config)
+    _check_swisspass(config)
     if not _is_loopback(config.host):
         raise ConfigError("host must be a loopback address such as 127.0.0.1 (spec 3.5)")
     return config
@@ -213,6 +225,13 @@ def _check_fido(config: Config) -> None:
     rp_id = fido.rp_id
     if not isinstance(rp_id, str) or not _is_rp_id(rp_id):
         raise ConfigError("[fido] rp_id must be a host name such as till.example.org")
+
+
+def _check_swisspass(config: Config) -> None:
+    if config.swisspass is None:
+        return
+    if config.card.backend != "pcsc":
+        raise ConfigError("[swisspass] member cards need the pcsc card backend")
 
 
 def _is_rp_id(value: str) -> bool:

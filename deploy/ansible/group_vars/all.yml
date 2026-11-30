@@ -52,6 +52,18 @@ till_desfire_aes_cmks: "{{ lookup('ansible.builtin.file', till_credentials_dir +
 # backend. Empty: off. Set to the relying-party id (a host name) that the card
 # id is stored under; the same on every till. Installs the `fido` extra.
 till_fido_rp_id: "mate.leftclick.si"
+# SwissPass member cards (spec 4.4), only with the pcsc card backend. true: a
+# genuine, in-date SwissPass can be enrolled and tapped; its own CA-signed
+# MediumID is the card id, so nothing is written to the card. Installs the
+# `swisspass` extra.
+till_swisspass: true
+# Restrict the OMNIKEY card reader to polling ISO/IEC 14443 Type A only. Every
+# member token -- DESFire cards and FIDO2 keys over NFC -- is 14443 Type A, so
+# skipping Type B, ISO 15693, iCLASS and FeliCa makes detection quicker and
+# avoids stray reads. Applied by a oneshot that runs just before the till on
+# each boot (and persists in the reader). Needs till_card_backend: pcsc, and
+# assumes an OMNIKEY reader (the settings are HID-proprietary).
+till_reader_14443a_only: true
 
 # Empty: the first directory under /sys/class/backlight, if there is one.
 till_backlight: ""

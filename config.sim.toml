@@ -43,6 +43,11 @@ terminator = "enter"
 # [fido]
 # rp_id = "till.example.org"            # the relying-party id the credential is stored under
 
+# SwissPass member cards, also only with [card] backend = "pcsc". A SwissPass is
+# read-only: its own CA-signed MediumID is the card id, so nothing is written and
+# there is nothing to set. Only a genuine, in-date SwissPass is accepted.
+# [swisspass]
+
 [pin]
 argon2_memory_kib  = 65536
 argon2_passes      = 3

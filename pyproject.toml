@@ -23,6 +23,9 @@ serial = ["pyserial>=3.5"]
 pcsc = ["pyscard>=2.1"]
 # Member keys over FIDO2/CTAP2 (NFC): the card id in a resident credential.
 fido = ["fido2>=1.2", "pyscard>=2.1"]
+# SwissPass member cards (NFC): the card's own CA-signed identity. cryptography
+# is already a core dependency, so this only adds the PC/SC reader binding.
+swisspass = ["pyscard>=2.1"]
 
 [project.scripts]
 till = "till.cli:main"
